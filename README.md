@@ -1,4 +1,4 @@
-# Concept v41
+# Concept Visual Thinking Workspace Beta
 
 Svelte 5, TypeScript and Vite. Run commands from the extracted Concept folder.
 
