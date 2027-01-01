@@ -115,3 +115,26 @@ export function slideTrack(o: Item, map: Map<string, Item>, i: number, delta: Pt
     return { axis, offset: p[axis] - (start[axis] + end[axis]) / 2 }
   })
 }
+
+// Intersect each rendered segment with the marquee, including rounded bends.
+export function crossesMarquee(o: Item, map: Map<string, Item>, area: import('./model.ts').Box) {
+  const {points} = routeGeometry(o,map,true)
+  const pad = o.sw / 2
+  for (let i=1; i<points.length; i++) {
+    const a = points[i-1], b = points[i]
+    let lo = 0, hi = 1
+    for (const axis of ['x','y'] as const) {
+      const delta = b[axis] - a[axis]
+      const min = area[axis] - pad - a[axis]
+      const max = min + area[axis === 'x' ? 'w' : 'h'] + 2*pad
+      if (!delta) {
+        if (min > 0 || max < 0) hi = -1
+      } else {
+        lo = Math.max(lo, (delta > 0 ? min : max) / delta)
+        hi = Math.min(hi, (delta > 0 ? max : min) / delta)
+      }
+    }
+    if (lo <= hi) return true
+  }
+  return false
+}

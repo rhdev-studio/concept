@@ -1,6 +1,10 @@
+import { brushKeys, brushSettings, loadBrushes, type BrushStyle } from './brushStyle.ts'
+import { styleTools, toolStyle, type ToolStyle } from './toolStyle.ts'
+import { connectorStyle, type ConnectorStyle } from './connectorStyle.ts'
+import { markers } from './lineStyles.ts'
 import { arrange, arrangementUnits, type Arrangement } from './arrange.ts'
 import { layoutName, type TopicBox } from './mind.ts'
-import { grips, labelPoint, placeLabel, slideTrack } from './connectors.ts'
+import { crossesMarquee, routeGeometry, grips, labelPoint, placeLabel, slideTrack } from './connectors.ts'
 import {
   arrangeCards,
   updatePreviews,
@@ -57,6 +61,9 @@ import {
   ends,
   linkHandle,
   connectorEnd,
+  tips,
+  swappedMarkers,
+  isRelation,
   shapes,
   cloneItems,
   inside,
@@ -71,7 +78,6 @@ import {
   background,
   path,
   outline,
-  connector,
   wireLine,
   labelBounds,
   drawStroke,
@@ -94,6 +100,9 @@ import { text, sticky, frame } from './templates.ts'
 type Change = { before: Item[]; after: Item[]; ids: string[]; next: string[]; session?: symbol }
 type History = { undo: Change[]; redo: Change[] }
 type Hooks = {
+  saveBrush?: (name: string, style: BrushStyle) => void
+  saveToolStyles?: (styles: Map<string, ToolStyle>) => void
+  saveConnectorStyle?: (style: ConnectorStyle, route?: string) => void
   sync: () => void
   edit: () => void
   view: () => void
@@ -129,6 +138,8 @@ export class Engine {
   scene: Scene
   histories = new Map<string, History>()
   selection = new Set<string>()
+  toolDefaults = new Map<string, ToolStyle>()
+  connectorDefaults?: ConnectorStyle
   clip: Item[] = []
   clipPage?: string
   tool = 'select'
@@ -139,11 +150,16 @@ export class Engine {
   get connecting() {
     return this.tool === 'connector' || routes.has(this.tool)
   }
-  brushes: Record<string, Partial<Item>> = {
-    pen: { sw: 1, color: '#293550', alpha: 1, smooth: 0.45, pressure: true },
-    pencil: { sw: 1, color: '#434857', alpha: 0.84, smooth: 0.2, pressure: true },
-    marker: { sw: 1, color: '#4474dd', alpha: 0.88, smooth: 0.55, pressure: true },
-    highlighter: { sw: 1, color: '#ffd21b', alpha: 0.42, smooth: 0.32, pressure: false },
+  brushes = loadBrushes()
+  updateBrush(patch: Partial<BrushStyle>, name = this.tool) {
+    if (!Object.hasOwn(this.brushes,name)) return
+    const style = brushSettings(this.brushes[name],patch)
+    this.brushes[name] = style
+    this.hooks.saveBrush?.(name,style)
+    if (this.tool === name) {
+      this.hooks.sync()
+      this.render()
+    }
   }
   cam: Camera = { x: 0, y: 0, z: 1 }
   w = 0
@@ -159,7 +175,7 @@ export class Engine {
   editing?: Item
   tablePreview?: Scene
   hover?: Item
-  wireControls?: HTMLElement
+  selectionControls?: HTMLElement
   flowControls?: HTMLElement
   preview?: ReturnType<typeof flowStep>
   last: Pt = { x: 0, y: 0 }
@@ -543,24 +559,29 @@ export class Engine {
       }
     }
     this.paintFlow(c)
-    const bar = this.wireControls
+    const bar = this.selectionControls
     if (bar) {
       const item = this.selected[0]
-      bar.hidden = !item?.a || !!this.editing || !!d?.moved || this.tool !== 'select'
+      bar.hidden = !item || this.selection.size !== 1 || item.lock || !!this.editing || !!d?.moved || this.tool !== 'select'
       if (!bar.hidden) {
         const b = this.scene.extents.get(item.id)
         const mid = this.screen(center(b))
-        const dx = b.w * z / 2 + 104, dy = b.h * z / 2 + 36
-        const choices = [pos(dx, 0), pos(0, -dy), pos(0, dy), pos(-dx, 0)]
+        const bw = bar.offsetWidth, bh = bar.offsetHeight
+        const gap = item.a ? 16 : 46
+        const dx = b.w * z / 2 + bw / 2 + gap, dy = b.h * z / 2 + bh / 2 + gap
+        // Try nearby clear positions before letting the toolbar cover a neighboring shape.
+        const choices = [0, 40, 80].flatMap(extra => [
+          pos(dx + extra, 0), pos(0, -dy - extra), pos(0, dy + extra), pos(-dx - extra, 0)
+        ])
           .sort((a,b) => dist(a, pos(0,0)) - dist(b, pos(0,0)))
-          .map(q => pos(mid.x + q.x - 86, mid.y + q.y - 20))
-        const visible = choices.filter(q => q.x > 5 && q.y > 5 && q.x + 180 < this.w && q.y + 44 < this.h)
+          .map(q => pos(mid.x + q.x - bw / 2, mid.y + q.y - bh / 2))
+        const visible = choices.filter(q => q.x > 5 && q.y > 5 && q.x + bw + 6 < this.w && q.y + bh + 6 < this.h)
         const clear = visible.find(q => {
-          const area = { ...this.world(q), w: 174 / z, h: 40 / z }
+          const area = { ...this.world(q), w: bw / z, h: bh / z }
           return !this.scene.candidates(area).some(o => !o.a && o.kind !== 'frame' && intersects(area, this.scene.extents.get(o.id)))
         })
         const { x, y } = clear ?? visible[0] ?? choices[0]
-        bar.style.transform = 'translate(' + clamp(x, 6, this.w - 184) + 'px,' + clamp(y, 6, this.h - 48) + 'px)'
+        bar.style.transform = 'translate(' + clamp(x, 6, this.w - bw - 6) + 'px,' + clamp(y, 6, this.h - bh - 6) + 'px)'
       }
     }
     if (this.selection.size && !this.editing && !this.tablePreview) {
@@ -570,14 +591,17 @@ export class Engine {
       if (list.length === 1 && o.a) {
         p.typography = o.typography ?? this.scene.typography
         c.save()
-        c.setLineDash([4 / z, 4 / z])
-        wireLine(p, o, this.scene.map, blue, 1.3 / z, false)
+        c.globalAlpha *= .18
+        wireLine(p, o, this.scene.map, blue, o.sw + 4 / z, false)
         c.restore()
         if (!o.lock) {
+          const styles = tips(o)
           ends(o, this.scene.map).forEach((e, i) => {
             const attached = (i ? o.b : o.a).id
-            dot(e, 7, attached ? '#cffae2' : '#ffffff', attached ? '#168859' : blue)
-            dot(e, 3, attached ? '#168859' : blue, 'transparent')
+            const centered = markers[styles[i]]?.offset
+            const edge = attached ? '#168859' : blue
+            dot(e, 7, centered ? 'transparent' : attached ? '#cffae2' : '#ffffff', edge)
+            dot(e, centered ? 2 : 3, edge, centered ? '#ffffff' : 'transparent')
           })
           for (const h of this.wireGrips(o)) dot(h.point, 4.5, '#719dffbb', blue)
         }
@@ -658,9 +682,10 @@ export class Engine {
     if (side && this.preview?.side === side && this.preview.source === source &&
         this.preview.next.kind === (kind ?? source.kind)) return
     this.preview = source && side ? flowStep(this.scene, source, side, kind) : undefined
+    if (this.preview) Object.assign(this.preview.next, this.toolDefaults?.get(this.preview.next.kind))
     this.render(false)
   }
-  addStep(side: FlowSide, kind?: SymbolKind) {
+  addStep(side: FlowSide, kind?: SymbolKind, editLabel = false) {
     const source = this.flowSource
     if (!source) return
     const step =
@@ -668,6 +693,8 @@ export class Engine {
         ? this.preview
         : flowStep(this.scene, source, side, kind)
     if (!step) return
+    Object.assign(step.next, this.toolDefaults?.get(step.next.kind))
+    Object.assign(step.link, this.connectorDefaults)
     const previous = this.screen(center(source))
     this.overlay.focus({ preventScroll: true })
     this.commit([...this.page.items, step.link, step.next], [step.next.id])
@@ -686,6 +713,7 @@ export class Engine {
       if (dist(previous, this.screen(center(b))) < 15 && this.flowControls?.matches(':hover'))
         this.previewStep(side)
     }
+    if (editLabel) this.editText(this.scene.map.get(step.next.id), -1, true)
   }
   paintFlow(c: CanvasRenderingContext2D) {
     const source = this.flowSource,
@@ -708,7 +736,7 @@ export class Engine {
     c.save()
     const color = this.dark ? '#85a9ff' : blue
     const map = new Map([[source.id, source], [o.id, o]])
-    drawItem(new Paint(c, this.dark), { ...this.preview.link, color, sw: 1.5 / z, alpha: 0.85 }, map)
+    drawItem(new Paint(c, this.dark), { ...this.preview.link, color, sw: 1.5 / z, alpha: 0.85, ...this.connectorDefaults }, map)
     c.translate(mid.x, mid.y)
     c.rotate((o.r * Math.PI) / 180)
     c.translate(-o.w / 2, -o.h / 2)
@@ -756,12 +784,30 @@ export class Engine {
       if (!inside(p, expand(this.scene.extents.get(o.id), n + o.sw))) continue
       if (o.a) {
         if (attach) continue
-        test.lineWidth = 2 * n + o.sw
-        if (
-          (o.label && inside(p, labelBounds(o, this.scene.map, this.scene.typography))) ||
-          test.isPointInStroke(path(connector(o, this.scene.map)), p.x, p.y)
-        )
-          return o
+        if (o.label && inside(p, labelBounds(o, this.scene.map, this.scene.typography))) return o
+        if (!o.sw || o.color === 'none' || !o.alpha) continue
+        const route = routeGeometry(o, this.scene.map)
+        const tolerance = 3 / this.cam.z
+        test.lineWidth = 2 * tolerance + o.sw
+        if (test.isPointInStroke(path(route.path), p.x, p.y)) return o
+        if (!isRelation(o, this.scene.map)) {
+          const styles = tips(o)
+          for (const i of [0,1]) {
+            const marker = markers[styles[i]]
+            if (!marker?.path) continue
+            const scale = ((i ? o.endSize : o.startSize) ?? 100) / 100
+            const pts = i ? route.pts.slice().reverse() : route.pts
+            const a = pts[0]
+            const b = pts.find(q => q.x !== a.x || q.y !== a.y) ?? a
+            const q = turn(p, a, -Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI)
+            const x = (q.x-a.x)/scale + marker.offset, y = (q.y-a.y)/scale
+            test.lineWidth = Math.min(2.2,o.sw) + 2*tolerance/scale
+            const shape = path(marker.path)
+            if ((marker.fill !== 'none' && test.isPointInPath(shape,x,y)) ||
+                test.isPointInStroke(shape,x,y) ||
+                (marker.detail && test.isPointInStroke(path(marker.detail),x,y))) return o
+          }
+        }
         continue
       }
       const a = turn(p, center(o), -o.r)
@@ -879,9 +925,43 @@ export class Engine {
     if (this.overlay.style.cursor !== pointer) this.overlay.style.cursor = pointer
   }
   apply(items: Item[], ids: string[]) {
+    // Compare selected objects across edits, including undo/redo. Merely selecting,
+    // moving or importing a connector must not replace the last style.
+    const previous = this.scene.map
     this.page.camera ??= { ...this.cam }
     this.page.items = items
     this.scene = this.buildScene(items)
+    const updated = new Set<string>()
+    for (const id of ids) {
+      const o = this.scene.map.get(id), before = previous.get(id)
+      if (!o || !before || o === before || o.kind !== before.kind || updated.has(o.kind)) continue
+      if (o.points && o.brush && !updated.has(o.brush)) {
+        const changes = brushKeys.filter(key => o[key] !== before[key])
+        if (changes.length) {
+          this.updateBrush(Object.fromEntries(changes.map(key => [key,o[key]])), o.brush)
+          updated.add(o.brush)
+        }
+        continue
+      }
+      if (styleTools.has(o.kind)) {
+        const style = toolStyle(o, this.page.typography)
+        const old = toolStyle(before, this.page.typography)
+        if (Object.keys({...old,...style}).some(k => style[k] !== old[k])) {
+          this.toolDefaults ??= new Map()
+          this.toolDefaults.set(o.kind, style)
+          updated.add(o.kind)
+        }
+        continue
+      }
+      if (!o.a || !before.a || isRelation(o, this.scene.map)) continue
+      const style = connectorStyle(o), old = connectorStyle(before)
+      const route = o.route !== before.route ? o.route : undefined
+      if (!route && !Object.keys(style).some(k => style[k] !== old[k])) continue
+      this.connectorDefaults = style
+      this.hooks.saveConnectorStyle?.(style, route)
+      updated.add(o.kind)
+    }
+    if (updated.size && this.toolDefaults?.size) this.hooks.saveToolStyles?.(this.toolDefaults)
     this.hover = undefined
     this.select(ids)
     this.render()
@@ -926,6 +1006,11 @@ export class Engine {
       }
     }
   }
+  swapMarkers() {
+    this.commit(this.page.items.map(o =>
+      this.selection.has(o.id) && o.a && !o.lock && !isRelation(o, this.scene.map)
+        ? { ...o, ...swappedMarkers(o) } : o))
+  }
   patch(data: Partial<Item>, session?: symbol) {
     const first = this.selected[0]
     if (!first) return
@@ -947,11 +1032,15 @@ export class Engine {
       if (!this.selection.has(o.id) || (o.lock && !('lock' in data))) return o
       const next = { ...o, ...data }
       if ((next.listStyle || o.kind === 'text') && (resizeMind || 'listStyle' in data || 'w' in data)) {
-        return fitCanvasText({ ...next, label: o.label }, next.label, this.page.typography)
+        return fitCanvasText({ ...next, label: o.label }, next.label, this.page.typography, !('w' in data))
       }
       if (o.kind === 'mind' && resizeMind) {
         changedMaps.add(ancestor(o, { byId: this.scene.map, children: this.scene.children }).id)
         return sizeTopic(next, this.page.typography)
+      }
+      if (isBoardItem(o)) {
+        if ('fill' in data) next.customBoardFill = true
+        else if (data.tone) next.customBoardFill = undefined
       }
       if (data.tone && o.kind === 'card' && o.stackId) next.customCardTone = true
       if (o.a && data.route && data.route !== o.route) {
@@ -1155,6 +1244,14 @@ export class Engine {
   }
 
   create(kind: string, b: Box) {
+    const item = this.createBase(kind, b)
+    const style = this.toolDefaults?.get(kind)
+    if (!style) return kind === 'text' ? fitCanvasText(item, item.label, this.page.typography) : item
+    Object.assign(item, style)
+    if (kind === 'mind') return sizeTopic(item, style.typography)
+    return kind === 'text' ? fitCanvasText(item, item.label, style.typography) : item
+  }
+  private createBase(kind: string, b: Box) {
     const { x, y, w, h } = b
     if (isSymbol(kind)) return make(kind, x, y, w, h, symbols[kind].label, symbolStyle(kind))
     if (kind === 'card') return card(x, y)
@@ -1186,6 +1283,10 @@ export class Engine {
   }
   drawBox(a: Pt, b: Pt, shift = false) {
     let d = box(a, b)
+    const font = this.toolDefaults?.get('text')
+    const textWidth = this.tool === 'text'
+      ? Math.ceil(width('Text', font?.font ?? 22, font?.weight ?? 500, font?.typography ?? this.page.typography)) + 4
+      : 0
     const symbol = isSymbol(this.tool) ? symbols[this.tool] : undefined
     const [w, h] = symbol
       ? [symbol.w, symbol.h]
@@ -1194,7 +1295,7 @@ export class Engine {
             card: [cardWidth, 54],
             stack: [stackWidth, stackHeader + stackFoot],
             note: [188, 180],
-            text: [208, 42],
+            text: [textWidth, 42],
             frame: [360, 250],
             mind: [214, 78],
             entity: [252, tableHeight(1)],
@@ -1216,7 +1317,7 @@ export class Engine {
   addCard(owner: Item, index = Infinity) {
     if (!owner || owner.lock || owner.kind !== 'stack') return
     this.setTool('select')
-    const item = card(owner.x + 12, owner.y + stackHeader)
+    const item = this.create('card', {x:owner.x + 12, y:owner.y + stackHeader, w:cardWidth, h:54})
     this.commit(placeCard([...this.page.items, item], item.id, owner, index), [item.id])
     this.reveal(this.selected[0])
     this.editText(this.selected[0])
@@ -1290,6 +1391,7 @@ export class Engine {
     const kids = g.children.get(parent.id) || []
     const child = sizeTopic({
       ...topic(parent, 'New topic', kids.length),
+      ...this.toolDefaults?.get('mind'),
       boxStyle: ancestor(parent, g).childStyle,
     }, this.page.typography)
     if (sibling && o.parent) child.side = o.side
@@ -1439,6 +1541,14 @@ export class Engine {
     const shape = shapes.includes(o.kind) || isSymbol(o.kind)
     e.className = shape ? 'inline-edit mind-edit shape-edit' : o.kind === 'mind' ? 'inline-edit mind-edit' : 'inline-edit'
     if (o.kind === 'text') e.className = 'inline-edit canvas-text-edit'
+    if (o.a) {
+      e.className = 'inline-edit canvas-text-edit wire-text-edit'
+      e.setAttribute('wrap', 'off')
+      e.oninput = () => {
+        this.positionEditor()
+        this.render()
+      }
+    }
     if (created && o.kind === 'mind') e.classList.add('topic-created')
     e.setAttribute(
       'aria-label',
@@ -1451,7 +1561,7 @@ export class Engine {
             : 'Edit text',
     )
     if (singleLine) {
-      e.className = 'inline-edit frame-edit'
+      e.className = o.kind === 'frame' ? 'inline-edit frame-edit title-edit' : 'inline-edit frame-edit'
       e.autocomplete = 'off'
       e.oninput = () => this.positionEditor()
     }
@@ -1486,6 +1596,14 @@ export class Engine {
         evt.preventDefault()
         discard = !shape && o.kind !== 'text'
         e.blur()
+        return
+      }
+      if (created && isSymbol(o.kind) && evt.key === 'Enter' && !evt.shiftKey && !evt.isComposing) {
+        evt.preventDefault()
+        if (!evt.repeat) {
+          e.blur()
+          this.overlay.focus({ preventScroll: true })
+        }
         return
       }
       if (o.listStyle && evt.key === 'Enter' && !evt.shiftKey && !evt.ctrlKey && !evt.metaKey &&
@@ -1526,7 +1644,7 @@ export class Engine {
     if (isBoardItem(o)) {
       const s = o.kind === 'stack'
       const anchor = this.screen(turn(pos(o.x + (s ? 28 : 10), o.y + (s ? 23 : 26)), center(o), o.r))
-      const size = clamp(15 * z, 13, 44)
+      const size = clamp(o.font * z, 13, 44)
       const w = clamp((s ? o.w - 74 : o.w - 20) * z, 140, Math.max(140, this.w - 12))
       const h = Math.max(30, size * 1.4 + 6)
       Object.assign(this.editor.style, {
@@ -1535,7 +1653,8 @@ export class Engine {
         width: w + 'px',
         height: h + 'px',
         fontSize: size + 'px',
-        fontWeight: 650,
+        fontWeight: o.weight,
+        fontFamily: fontStack(o.typography ?? 'Sans-serif'),
         textAlign: 'left',
         transformOrigin: 'left center',
         transform: 'rotate(' + o.r + 'deg)',
@@ -1562,8 +1681,8 @@ export class Engine {
         fontSize: size + 'px',
         fontWeight: o.weight,
         textAlign: 'left',
-        background: o.fill === 'none' ? 'var(--bg)' : o.fill,
-        color: labelInk(o, this.darkPaper),
+        background: 'transparent',
+        color: surfaceDark(o, this.scene.map, this.darkPaper) ? '#eef0f7' : '#202942',
         transformOrigin: 'left center',
         transform: 'rotate(' + o.r + 'deg)',
       })
@@ -1648,8 +1767,22 @@ export class Engine {
       })
       return
     }
-    const w = Math.max(115, (o.a ? 180 : o.w) * z),
-      h = Math.max(40, (o.a ? 42 : o.h) * z)
+    if (o.a) {
+      const style = o.typography ?? this.page.typography
+      const lines = this.editor.value.split('\n')
+      const size = o.font * z, spacing = size * 1.2
+      const w = Math.max(36, ...lines.map(line => width(line, o.font, o.weight, style) * z + 16))
+      const h = spacing * lines.length + 6
+      Object.assign(this.editor.style, {
+        left: p.x - w / 2 + 'px', top: p.y - h / 2 + 'px',
+        width: w + 'px', height: h + 'px', padding: '3px 0',
+        fontFamily: fontStack(style), fontSize: size + 'px', fontWeight: o.weight,
+        lineHeight: spacing + 'px', textAlign: 'center', opacity: o.alpha,
+        color: labelInk(o, surfaceDark(o, this.scene.map, this.darkPaper)),
+      })
+      return
+    }
+    const w = Math.max(115, o.w * z), h = Math.max(40, o.h * z)
     const size = Math.max(12, o.font * z)
     Object.assign(this.editor.style, {
       left: p.x - w / 2 + 'px',
@@ -1801,7 +1934,7 @@ export class Engine {
       if (o && !o.lock) d.ids.add(o.id)
     } else if (this.connecting) {
       d.mode = 'wire'
-      d.draft = wire(this.endpoint(p), p, { route: routes.get(this.tool) ?? 'Elbow' })
+      d.draft = wire(this.endpoint(p), p, { ...this.connectorDefaults, route: routes.get(this.tool) ?? 'Elbow' })
     } else {
       d.mode = 'create'
       d.draft = this.create(this.tool, this.drawBox(p, p))
@@ -1928,11 +2061,13 @@ export class Engine {
       }
     } else if (d.mode === 'create') {
       if (d.draft.kind !== 'mind') Object.assign(d.draft, this.drawBox(d.start, p, e.shiftKey))
+      if (d.draft.kind === 'text')
+        d.draft = fitCanvasText(d.draft, d.draft.label, d.draft.typography ?? this.page.typography)
       if (this.tool === 'card') d.drop = stackDrop(this.page.items, p)
     } else if (d.mode === 'wire') {
       d.draft.b = this.endpoint(p)
       const relation = this.scene.map.get(d.draft.a.id)?.fields && this.scene.map.get(d.draft.b.id)?.fields
-      d.draft.corner = relation ? 'Sharp' : 'Rounded'
+      d.draft.corner = relation ? 'Sharp' : (this.connectorDefaults?.corner ?? 'Rounded')
       d.draft.arrow = relation ? 'One to many' : 'Arrow'
       d.draft.route = routes.get(this.tool) ?? 'Elbow'
     } else if (d.mode === 'erase') {
@@ -2052,10 +2187,15 @@ export class Engine {
     }
     if (d.mode === 'marquee') {
       const b = box(d.start, d.now)
-      if (!d.moved && d.frame) this.select([d.frame.id])
+      if (!d.moved) this.select(d.frame ? [d.frame.id] : d.initial)
       else {
         const list = this.scene.visible.filter((o) => {
           if (o.lock) return false
+          if (o.a) {
+            if (!intersects(b, expand(this.scene.extents.get(o.id),o.sw/2))) return false
+            return (o.label && intersects(b,labelBounds(o,this.scene.map,this.scene.typography))) ||
+              crossesMarquee(o,this.scene.map,b)
+          }
           if (o.kind !== 'frame' && o.kind !== 'stack') return intersects(b, this.scene.extents.get(o.id))
           const r = rotated(o)
           return inside(r, b) && inside(pos(r.x + r.w, r.y + r.h), b)
@@ -2074,6 +2214,12 @@ export class Engine {
       }
       if (o.fields) return this.editTable(o)
       if (o.kind === 'card' && d.drop) return this.addCard(d.drop.target, d.drop.index)
+      if (isRelation(o, this.scene.map)) {
+        delete o.startTip
+        delete o.endTip
+        delete o.startSize
+        delete o.endSize
+      }
       if (o.a?.field && o.b?.field && o.arrow === 'One to many') {
         const column = (end: End) => this.scene.map.get(end.id)?.fields?.find((f) => f.id === end.field)
         const source = column(o.a),

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { patterns, patternName, patternValue } from './lineStyles'
+  import { ArrowLeftRight } from '@lucide/svelte'
+  import LabelToggle from './LabelToggle.svelte'
+  import Dropdown from './Dropdown.svelte'
   import {
     AlignStartVertical, AlignCenterVertical, AlignEndVertical,
     AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
@@ -9,7 +13,8 @@
   import { gridDivisions, paperColor, gridColor } from './grid'
   import { cardColors, cardTone, stackCards, isBoardItem, parseLabels, linkedPreview } from './cards'
   import { tableLinks, cardinalities } from './database'
-  import { colorPairs } from './colors'
+  import { selectValues } from './selectValues'
+  import { palette, shades } from './colors'
   import { labelInk, surfaceDark } from './render'
   import ColorPicker from './ColorPicker.svelte'
   import Swatches from './Swatches.svelte'
@@ -56,8 +61,8 @@
   $: p = engine.page
   $: pageStyle = p.typography ?? 'Sans-serif'
   $: textStyle = o?.typography ?? pageStyle
-  function setPageStyle(event: Event) {
-    engine.setTypography(val(event) as Typography)
+  function setPageStyle(style: string) {
+    engine.setTypography(style as Typography)
     engine = engine
   }
   $: brush = engine.brush
@@ -71,23 +76,12 @@
       engine.overlay.focus({ preventScroll: true })
     }
   }
-  function selectValue(event: FocusEvent) {
-    const field = event.target
-    if (
-      field instanceof HTMLTextAreaElement ||
-      (field instanceof HTMLInputElement && (field.type === 'number' || field.type === 'text'))
-    ) {
-      field.select()
-    }
-  }
   const num = (e: Event) => Number((e.target as HTMLInputElement).value)
   const val = (e: Event) => (e.target as HTMLInputElement).value
   const patch = (v: Partial<Item>) => engine.patch(v)
   function color(key: string, v: string, session?: symbol) {
     if (brush) {
-      engine.brushes[engine.tool][key] = v
-      engine = engine
-      change()
+      engine.updateBrush({color:v})
     } else engine.patch({ [key]: v }, session)
   }
   const layoutIcons = {
@@ -101,7 +95,7 @@
   }
 </script>
 
-<aside id="properties" class="inspector" aria-label="Properties" on:focusin={selectValue}>
+<aside id="properties" class="inspector" aria-label="Properties" use:selectValues>
   <div class="inspector-title row">
     <strong
       >{o
@@ -120,10 +114,18 @@
       <section>
         <h4>Canvas</h4>
         <label
-          >Background<select bind:value={p.bg} on:change={() => queueMicrotask(change)}
-            >{#each backgrounds as name}<option>{name}</option>{/each}</select
-          ></label
+          >Background<Dropdown label="Background" value={p.bg} options={backgrounds} preview="paper" choose={v => {p.bg = v; queueMicrotask(change)}} /></label
         >
+        <div class="swatches color-pairs" role="group" aria-label="Page and grid colors">
+          {#each palette as hue}
+            {@const paper = hue.tones[shades.indexOf(900)]}
+            {@const grid = hue.tones[shades.indexOf(400)]}
+            <button type="button" style:--preset-fill={paper} style:--preset-stroke={grid}
+              title={hue.name + ' · Page ' + paper.toUpperCase() + ' · Grid ' + grid.toUpperCase()}
+              aria-label={hue.name + ' page and grid'} aria-pressed={p.paper === paper && p.gridColor === grid}
+              on:click={() => { p.paper = paper; p.gridColor = grid; change() }}></button>
+          {/each}
+        </div>
         {#each ['Page', 'Grid'] as label}
           {@const isPage = label === 'Page'}
           {@const value = isPage ? paperColor(p, engine.dark) : gridColor(p, engine.dark)}
@@ -192,11 +194,7 @@
         {/if}
         <label
           >Typography
-          <select value={pageStyle} style:font-family={fontStack(pageStyle)} on:change={setPageStyle}>
-            {#each typefaces as style}
-              <option style:font-family={fontStack(style)}>{style}</option>
-            {/each}
-          </select>
+          <Dropdown label="Typography" value={pageStyle} options={typefaces} preview="font" choose={setPageStyle} />
         </label>
       </section>
       <section>
@@ -224,20 +222,22 @@
     {:else if brush}
       <section>
         <h4>Drawing</h4>
-        <label>Width<input type="range" min="1" max="54" step=".5" bind:value={brush.sw} />{brush.sw}</label>
+        <label>Width<input type="range" min="1" max="56" step=".5" value={brush.sw} on:input={e => engine.updateBrush({sw:e.currentTarget.valueAsNumber})} />{brush.sw}</label>
         <label
-          >Opacity<input type="range" min=".05" max="1" step=".05" bind:value={brush.alpha} />{Math.round(
+          >Opacity<input type="range" min=".05" max="1" step=".05" value={brush.alpha} on:input={e => engine.updateBrush({alpha:e.currentTarget.valueAsNumber})} />{Math.round(
             brush.alpha * 100,
           )}%</label
         >
-        <label>Smoothing<input type="range" min="0" max="1" step=".05" bind:value={brush.smooth} /></label>
-        <label>Pen pressure<input type="checkbox" bind:checked={brush.pressure} /></label>
-        <Swatches label="Color" value={brush.color} change={(v, session) => color('color', v, session)} removable={false} />
+        <label>Smoothing<input type="range" min="0" max="1" step=".05" value={brush.smooth} on:input={e => engine.updateBrush({smooth:e.currentTarget.valueAsNumber})} /></label>
+        <label>Pen pressure<input type="checkbox" checked={brush.pressure} on:change={e => engine.updateBrush({pressure:e.currentTarget.checked})} /></label>
+        <Swatches paired label="Color" value={brush.color} change={(v, session) => color('color', v, session)} removable={false} />
       </section>
     {:else}
       {#if !o.lock}
         {#if list.length === 1 && isBoardItem(o)}
           {@const owner = engine.scene.map.get(o.stackId)}
+          {@const palette = cardTone(o, owner)}
+          {@const surface = o.kind === 'stack' ? (engine.dark ? palette.stackDark : palette.stackLight) : (engine.dark ? palette.dark : palette.light)}
           <section class="board-fields">
             <h4><label for="board-title">{o.kind === 'stack' ? 'Stack name' : 'Title'}</label></h4>
             <input
@@ -309,6 +309,18 @@
                 </button>
               {/each}
             </div>
+          </section>
+          <section>
+            <h4>Appearance</h4>
+            <Swatches label="Fill" shade={100} value={o.customBoardFill ? o.fill : surface} change={(v, session) => color('fill', v, session)} />
+            <Swatches label="Stroke" shade={900} value={o.color} change={(v, session) => color('color', v, session)} />
+            <label>Stroke width<input type="number" min="0" step=".5" value={o.sw} on:change={e => patch({sw:Math.max(0,num(e))})} /></label>
+          </section>
+          <section>
+            <h4>Title</h4>
+            <label>Typography<Dropdown label="Typography" value={o.typography ?? 'Sans-serif'} options={typefaces} preview="font" choose={v => patch({typography:v as Typography})} /></label>
+            <label>Size<input type="number" min="6" max="32" value={o.font} on:change={e => patch({font:Math.min(32,Math.max(6,num(e)))})} /></label>
+            <label>Weight<Dropdown label="Weight" value={String(o.weight)} options={['400','450','500','600','650','700']} preview="weight" family={o.typography ?? 'Sans-serif'} choose={v => patch({weight:+v})} /></label>
           </section>
           {#if o.kind === 'card'}
             {#if owner}
@@ -433,12 +445,8 @@
                   </svg>
                   Layout
                 </span>
-                <select value={mode} on:change={(e) => {
-                  engine.changeLayout(val(e))
-                  engine.overlay.focus({ preventScroll: true })
-                }}>
-                  {#each layouts as l}<option>{l}</option>{/each}
-                </select>
+                <Dropdown label="Layout" value={mode} options={layouts} drawings={layoutIcons}
+                  choose={v => {engine.changeLayout(v); engine.overlay.focus({preventScroll:true})}} />
               </label>
               <div class="box-caption row">
                 <span>{o.parent ? 'Box style' : 'Child box style'}</span>
@@ -472,9 +480,7 @@
             <section>
               <h4>Flowchart</h4>
               <label
-                >Symbol<select value={o.kind} on:change={(e) => patch({ kind: val(e) })}>
-                  {#each symbolKeys as kind}<option value={kind}>{symbols[kind].name}</option>{/each}
-                </select></label
+                >Symbol<Dropdown label="Symbol" value={o.kind} options={symbolKeys} display={v => symbols[v].name} icon={v => v} choose={kind => patch({kind})} /></label
               >
             </section>
           {/if}
@@ -485,27 +491,32 @@
               {#if list.length === 1 && relation}
                 <button class="btn full" on:click={() => engine.editText(o)}>Edit relationship</button>
               {/if}
-              <label
-                >Path<select value={o.route} on:change={(e) => patch({ route: val(e) })}
-                  ><option>Straight</option><option>Curve</option><option>Elbow</option></select
-                ></label
-              >
+              <label>Path<Dropdown label="Path" value={o.route || 'Straight'} options={['Straight','Curve','Elbow']}
+                choose={route => patch({route})}/></label>
               {#if o.route === 'Elbow'}
-                <label>Corners<select value={o.corner ?? 'Sharp'} on:change={e => patch({ corner: val(e) })}>
-                  <option>Sharp</option><option>Rounded</option><option>Curved</option>
-                </select></label>
+                <label>Corners<Dropdown label="Corners" value={o.corner ?? 'Sharp'} options={['Sharp','Rounded','Curved']}
+                  choose={corner => patch({corner})}/></label>
               {/if}
               {#if list.every(item => item.a && isRelation(item, engine.scene.map) === relation)}
                 {#if relation}
-                  <label>Cardinality<select value={connectorEnd(o, engine.scene.map)} on:change={e => patch({ arrow: val(e) })}>
-                    {#each cardinalities as a}<option>{a}</option>{/each}
-                  </select></label>
+                  <label>Cardinality<Dropdown label="Cardinality" value={connectorEnd(o, engine.scene.map)} options={cardinalities}
+                    choose={arrow => patch({arrow})}/></label>
                 {:else}
                   {#each ['Start', 'End'] as name, i}
-                    <label>{name}<select value={tips(o)[i]} on:change={e => patch({ [i ? 'endTip' : 'startTip']: val(e) })}>
-                      {#each tipStyles as tip}<option>{tip}</option>{/each}
-                    </select></label>
+                    {@const size = (i ? o.endSize : o.startSize) ?? 100}
+                    <label>{name}<Dropdown preview="markers" label={name} value={tips(o)[i]} options={tipStyles}
+                      choose={v => patch({ [i ? 'endTip' : 'startTip']: v })}/></label>
+                    <label>{name} size (%)<input type="number" min="25" max="300" step="5" value={size}
+                      aria-label={name + ' marker size (%)'} on:change={e => {
+                        const n = e.currentTarget.valueAsNumber
+                        const next = Number.isFinite(n) ? Math.min(300,Math.max(25,n)) : size
+                        e.currentTarget.value = String(next)
+                        if (next !== size) patch({[i ? 'endSize' : 'startSize']: next})
+                      }} /></label>
                   {/each}
+                  <button class="btn full" title="Swap start and end markers" on:click={() => engine.swapMarkers()}>
+                    <ArrowLeftRight size={16}/> Swap markers
+                  </button>
                 {/if}
               {/if}
               {#if o.bend || o.tracks}
@@ -514,25 +525,16 @@
               {#if o.label && o.labelAt != null}
                 <button class="btn full" on:click={() => patch({ labelAt: undefined, labelOffset: undefined })}>Center label</button>
               {/if}
-              <label
-                >Dashed<input
-                  type="checkbox"
-                  checked={o.dash}
-                  on:change={() => patch({ dash: !o.dash })}
-                /></label
-              >
+              <label>Line style<Dropdown label="Line style" preview="pattern" value={patternName(o.dash)}
+                options={patterns} choose={v => patch({dash:patternValue(v)})}/></label>
+              <label>Label style<LabelToggle rounded={!!o.labelPill} toggle={() => patch({labelPill:!o.labelPill})}/></label>
               {#each ['a', 'b'] as k}
                 {#if engine.scene.map.get(o[k].id)?.fields}
                   {@const entity = engine.scene.map.get(o[k].id)}
                   <label
-                    >{k === 'a' ? 'From' : 'To'}<select
-                      value={o[k].field || ''}
-                      on:change={(e) =>
-                        patch({ [k]: { ...o[k], side: undefined, field: val(e) || undefined } })}
-                      ><option value="">{entity.label}</option>{#each entity.fields as f}<option value={f.id}
-                          >{f.name}</option
-                        >{/each}</select
-                    ></label
+                    >{k === 'a' ? 'From' : 'To'}<Dropdown label={k === 'a' ? 'From' : 'To'} value={o[k].field || ''} options={['', ...entity.fields.map(f => f.id)]}
+                      display={v => entity.fields.find(f => f.id === v)?.name || entity.label} icon={v => v ? 'list' : 'table'}
+                      choose={v => patch({[k]: {...o[k], side:undefined, field:v || undefined}})} /></label
                   >
                 {/if}
               {/each}
@@ -569,19 +571,6 @@
             {#if o.kind !== 'image'}
               {@const paired = !o.points && !o.a}
               {#if paired}
-                <div class="swatches color-pairs" role="group" aria-label="Fill and stroke">
-                  {#each colorPairs as pair}
-                    <button
-                      type="button"
-                      style:--preset-fill={pair.fill}
-                      style:--preset-stroke={pair.color}
-                      title={pair.name + ' · Fill ' + pair.fill.toUpperCase() + ' · Stroke ' + pair.color.toUpperCase()}
-                      aria-label={pair.name + ' fill and stroke'}
-                      aria-pressed={o.fill === pair.fill && o.color === pair.color && !!o.sw}
-                      on:click={() => patch({ fill: pair.fill, color: pair.color })}
-                    ></button>
-                  {/each}
-                </div>
                 <Swatches paired paper={o.kind === 'note'} label="Fill" shade={100} value={o.fill}
                   change={(v, session) => color('fill', v, session)} />
               {/if}
@@ -637,16 +626,8 @@
               {:else}<h4>Text</h4>{/if}
               <label
                 >Typography
-                <select
-                  value={textStyle}
-                  style:font-family={fontStack(textStyle)}
-                  on:change={(e) =>
-                    patch({ typography: val(e) === pageStyle ? undefined : (val(e) as Typography) })}
-                >
-                  {#each typefaces as style}
-                    <option style:font-family={fontStack(style)}>{style}</option>
-                  {/each}
-                </select>
+                <Dropdown label="Typography" value={textStyle} options={typefaces} preview="font"
+                  choose={v => patch({typography:v === pageStyle ? undefined : v as Typography})} />
               </label>
               <label
                 >Size<input
@@ -658,9 +639,7 @@
                 /></label
               >
               <label
-                >Weight<select value={o.weight} on:change={(e) => patch({ weight: num(e) })}
-                  >{#each [400, 450, 500, 600, 650, 700] as w}<option value={w}>{w}</option>{/each}</select
-                ></label
+                >Weight<Dropdown label="Weight" value={String(o.weight)} options={['400','450','500','600','650','700']} preview="weight" family={textStyle} choose={v => patch({weight:+v})} /></label
               >
               <div class="row canvas-color">
                 <span>Text color</span><span class="spacer"></span>

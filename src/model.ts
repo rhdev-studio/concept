@@ -39,6 +39,7 @@ export type Item = Box & {
   stackId?: string
   rank?: number
   count?: number
+  customBoardFill?: boolean
   tone?: string
   customCardTone?: boolean
   description?: string
@@ -62,10 +63,13 @@ export type Item = Box & {
   corner?: string
   startTip?: string
   endTip?: string
+  startSize?: number
+  endSize?: number
   labelAt?: number
   labelOffset?: Pt
   route?: string
-  dash?: boolean
+  dash?: import('./lineStyles.ts').Dash
+  labelPill?: boolean
   arrow?: string
   fields?: Field[]
   src?: string
@@ -593,9 +597,13 @@ export function ends(o: Item, map: Map<string, Item>, [from, to] = ports(o, map)
   const a = map.get(o.a.id), b = map.get(o.b.id)
   return [a ? anchor(a, b ? center(b) : o.b, from) : o.a, b ? anchor(b, a ? center(a) : o.a, to) : o.b]
 }
-export const tipStyles = ['None', 'Arrow', 'Triangle', 'Diamond', 'Circle', 'Dot', 'Bar']
+export { tipStyles } from './lineStyles.ts'
 export function tips(o: Item) {
   return [o.startTip ?? (o.arrow === 'Both' ? 'Arrow' : 'None'), o.endTip ?? (o.arrow === 'None' ? 'None' : 'Arrow')]
+}
+export function swappedMarkers(o: Item): Partial<Item> {
+  const [start, end] = tips(o)
+  return { startTip: end, endTip: start, startSize: o.endSize, endSize: o.startSize }
 }
 export function isRelation(o: Item, map: Map<string, Item>) {
   return !!(o.a && map.get(o.a.id)?.fields && map.get(o.b.id)?.fields)

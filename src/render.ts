@@ -1,3 +1,4 @@
+import { markers, strokePattern, type Dash } from './lineStyles.ts'
 import { layoutName, naturalTopic } from './mind.ts'
 import { labelPoint, routeGeometry } from './connectors.ts'
 import { cardLayout, cardTone } from './cards.ts'
@@ -190,11 +191,11 @@ export function canvasTextLayout(o: Item, label: string, style: Typography) {
   return { pad, gap, gutter, available, spacing, lines, markers, top }
 }
 
-export function fitCanvasText(o: Item, label: string, style: Typography) {
+export function fitCanvasText(o: Item, label: string, style: Typography, autoWidth = true) {
   let w = o.w
-  if (o.kind === 'text' && !o.listStyle && label !== o.label) {
+  if (o.kind === 'text' && !o.listStyle && autoWidth) {
     const max = label.split('\n').reduce((n, t) => Math.max(n, width(t, o.font, o.weight, o.typography ?? style)), 0)
-    w = Math.max(w, Math.min(520, Math.ceil(max) + 3))
+    w = Math.max(12, Math.ceil(max) + 4)
   }
   const { lines, spacing, pad } = canvasTextLayout({ ...o, w }, label, style)
   const margin = o.kind === 'note' ? 26 + Math.min(22, w * 0.12) : 2 * pad + 6
@@ -238,7 +239,9 @@ export function noteLayout(o: Item, label: string, style: Typography) {
   const h = Math.max(o.h, Math.ceil(26 + spacing * lines.length + Math.min(22, o.w * 0.12)))
   return { pad, top, available, spacing, lines, h }
 }
+type WireLayout = { path: string; pts: Pt[]; box?: Box; cut?: string }
 export class Paint {
+  wireLayouts?: WeakMap<Item, WireLayout>
   typography: Typography = 'Sans-serif'
   ctx: CanvasRenderingContext2D
   svg: string[] = []
@@ -277,7 +280,8 @@ export class Paint {
     if (this.ctx) this.ctx.restore()
     else this.svg.push('</g>')
   }
-  line(d: string, color: string, sw = 1, fill = 'none', dash = false, shadow = 0) {
+  line(d: string, color: string, sw = 1, fill = 'none', dash: Dash = false, shadow = 0) {
+    const pattern = strokePattern(dash, sw)
     const c = this.ctx
     if (c) {
       const p = path(d)
@@ -295,7 +299,7 @@ export class Paint {
         }
       }
       if (sw && color && color !== 'none') {
-        if (dash) c.setLineDash([7, 5])
+        if (pattern) c.setLineDash(pattern)
         c.strokeStyle = color
         c.lineWidth = sw
         c.lineCap = 'round'
@@ -314,7 +318,7 @@ export class Paint {
           '" stroke-width="' +
           sw +
           '" ' +
-          (dash ? 'stroke-dasharray="7 5"' : '') +
+          (pattern ? 'stroke-dasharray="' + pattern.join(' ') + '"' : '') +
           '/>',
       )
   }
@@ -449,16 +453,25 @@ export function connector(o: Item, map: Map<string, Item>) {
 export function labelBounds(o: Item, map: Map<string, Item>, style: Typography) {
   const { x, y } = labelPoint(o, map)
   const lines = o.label.split('\n')
-  const w = Math.max(...lines.map(line => width(line, o.font, o.weight, o.typography ?? style))) + 14
-  const h = o.font * 1.2 * lines.length + 6
+  const w = Math.max(...lines.map(line => width(line, o.font, o.weight, o.typography ?? style))) + (o.labelPill ? Math.max(16, o.font * 1.25) : 14)
+  const h = o.font * 1.2 * lines.length + (o.labelPill ? Math.max(6, o.font * .48) : 6)
   return { x: x - w / 2, y: y - h / 2, w, h }
 }
-export function wireLine(p: Paint, o: Item, map: Map<string, Item>, color: string, sw: number, dash: boolean) {
-  const { path, pts } = routeGeometry(o, map)
-  const box = o.label && labelBounds(o, map, p.typography)
+export function wireLine(p: Paint, o: Item, map: Map<string, Item>, color: string, sw: number, dash: Dash) {
+  let layout = p.wireLayouts?.get(o)
+  if (!layout) {
+    const { path, pts } = routeGeometry(o, map)
+    layout = { path, pts }
+    if (o.label) {
+      const box = labelBounds(o, map, p.typography)
+      const outer = expand(bounds([...pts.map(q => ({ ...q, w: 0, h: 0 })), box]), sw + 2)
+      layout.box = box
+      layout.cut = rect(outer.x, outer.y, outer.w, outer.h) + rect(box.x, box.y, box.w, box.h, o.labelPill ? box.h / 2 : 3)
+    }
+    p.wireLayouts?.set(o, layout)
+  }
+  const { path, pts, box, cut } = layout
   if (box) {
-    const outer = expand(bounds([...pts.map(q => ({ ...q, w: 0, h: 0 })), box]), sw + 2)
-    const cut = rect(outer.x, outer.y, outer.w, outer.h) + rect(box.x, box.y, box.w, box.h, 3)
     if (p.ctx) {
       p.ctx.save()
       p.ctx.clip(new Path2D(cut), 'evenodd')
@@ -471,27 +484,29 @@ export function wireLine(p: Paint, o: Item, map: Map<string, Item>, color: strin
   if (box) p.end()
   return { pts, box }
 }
-function drawWire(p: Paint, o: Item, map: Map<string, Item>) {
+function drawWire(p: Paint, o: Item, map: Map<string, Item>, edit: boolean) {
   const c = o.color
   const { pts, box } = wireLine(p, o, map, c, o.sw, o.dash)
   const a = pts[0], b = pts.at(-1)
-  function tip(a: Pt, b: Pt, arrow: string, optional = false) {
-    if (!arrow || arrow === 'None') return
-    p.begin(a.x, a.y, (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI)
-    if (arrow === 'Triangle') p.line('M0 0L12 -6V6Z', c, o.sw, c)
-    else if (arrow === 'Diamond') p.line('M0 0L8 -5L16 0L8 5Z', c, o.sw, c)
-    else if (arrow === 'Circle' || arrow === 'Dot') p.line(ellipse(5, 0, 5), c, o.sw, arrow === 'Dot' ? c : p.dark ? '#191c22' : '#ffffff')
-    else if (arrow === 'Bar') p.line('M0 -7V7', c, o.sw)
-    else p.line(
-      arrow === 'Arrow'
-        ? 'M10 -5L0 0 10 5'
-        : arrow === 'many'
-          ? 'M1 -7L14 0 1 7 M14 -7 V7'
-          : 'M8 -7 V7' + (optional ? '' : ' M13 -7 V7'),
-      c,
-      o.sw,
-    )
-    if (optional) p.line(ellipse(21, 0, 4), c, o.sw, '#ffffff')
+  function tip(a: Pt, b: Pt, arrow: string, optional = false, size = 100) {
+    if (!arrow || arrow === 'None' || !o.sw || c === 'none') return
+    const angle = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI
+    const paper = surfaceDark(o, map, p.dark, a) ? '#191c22' : '#ffffff'
+    if (arrow === 'many' || arrow === 'one') {
+      p.begin(a.x, a.y, angle)
+      p.line(arrow === 'many' ? 'M1 -7L14 0 1 7 M14 -7 V7' : 'M8 -7 V7' + (optional ? '' : ' M13 -7 V7'), c, o.sw)
+      if (optional) p.line(ellipse(21, 0, 4), c, o.sw, paper)
+    } else {
+      const marker = markers[arrow]
+      if (!marker?.path) return
+      const scale = size / 100
+      const stroke = Math.min(2.2, o.sw)
+      p.begin(a.x, a.y, angle, scale)
+      if (marker.offset) p.begin(-marker.offset, 0)
+      p.line(marker.path, c, stroke, marker.fill === 'solid' ? c : marker.fill === 'hollow' ? paper : 'none')
+      if (marker.detail) p.line(marker.detail, c, stroke)
+      if (marker.offset) p.end()
+    }
     p.end()
   }
   const arrow = connectorEnd(o, map)
@@ -499,8 +514,8 @@ function drawWire(p: Paint, o: Item, map: Map<string, Item>) {
   const last = pts.slice().reverse().find(point => point.x !== b.x || point.y !== b.y) ?? a
   if (arrow === 'Arrow' || arrow === 'Both' || arrow === 'None') {
     const [start, end] = tips(o)
-    tip(a, first, start)
-    tip(b, last, end)
+    tip(a, first, start, false, o.startSize)
+    tip(b, last, end, false, o.endSize)
   } else {
     tip(a, first, arrow.startsWith('Many') ? 'many' : 'one')
     tip(b, last, arrow.endsWith('many') ? 'many' : 'one', arrow.startsWith('Zero'))
@@ -508,7 +523,13 @@ function drawWire(p: Paint, o: Item, map: Map<string, Item>) {
   if (box) {
     const { x, y } = center(box)
     const lines = o.label.split('\n')
-    const ink = labelInk(o, surfaceDark(o, map, p.dark, { x, y }))
+    if (edit) return
+    const dark = surfaceDark(o, map, p.dark, { x, y })
+    if (o.labelPill) {
+      p.line(rect(box.x, box.y, box.w, box.h, box.h / 2),
+        dark ? '#505868' : '#d1d7e2', 1, dark ? '#282e39' : '#ffffff')
+    }
+    const ink = labelInk(o, dark)
     lines.forEach((line, i) => p.label(line, x, y + (i - (lines.length - 1) / 2) * o.font * 1.2, ink, o.font, o.weight))
   }
 }
@@ -650,16 +671,20 @@ function entity(p: Paint, o: Item, focus?: string) {
     0,
     header,
   )
+  // Keep the table hierarchy relative to the user-selected weight.
+  const titleWeight = Math.min(900, o.weight + 50)
+  const fieldWeight = Math.max(100, o.weight - 100)
+  const typeWeight = Math.max(100, o.weight - 150)
   const hasIcon = Object.hasOwn(tableIcons, o.icon)
   const start = hasIcon ? 34 : 12
   if (hasIcon) p.icon(o.icon, 18, headerHeight / 2, 16, accent)
   p.label(
-    compactText(o.label || 'Table', w - start - 12, titleSize, 650, p.typography),
+    compactText(o.label || 'Table', w - start - 12, titleSize, titleWeight, p.typography),
     start,
     headerHeight / 2,
     ink,
     titleSize,
-    650,
+    titleWeight,
     'left',
     Math.max(1, w - start - 10),
   )
@@ -674,24 +699,24 @@ function entity(p: Paint, o: Item, focus?: string) {
     else if (f.fk) p.icon('link', 18, y, 15, dark ? '#93c5fd' : '#2563b9')
     else if (f.unique) p.icon('unique', 18, y, 14, dark ? '#d8b4fe' : '#8152b8')
     const type = f.type.toLowerCase()
-    const typeWidth = Math.max(12, Math.min(w * 0.44, width(type, typeSize, 450, p.typography) + 2))
+    const typeWidth = Math.max(12, Math.min(w * 0.44, width(type, typeSize, typeWeight, p.typography) + 2))
     const nameWidth = Math.max(1, w - typeWidth - 56)
     const suffix = (f.nullable ? '?' : '') + (f.unique && (f.fk || f.pk) ? ' •' : '')
     const name = compactText(
       f.name || 'Column name',
-      nameWidth - width(suffix, size, 500, p.typography),
+      nameWidth - width(suffix, size, fieldWeight, p.typography),
       size,
-      500,
+      fieldWeight,
       p.typography,
     )
-    p.label(name + suffix, 34, y, f.name ? ink : muted, size, 500, 'left', nameWidth)
+    p.label(name + suffix, 34, y, f.name ? ink : muted, size, fieldWeight, 'left', nameWidth)
     p.label(
-      compactText(type, typeWidth, typeSize, 450, p.typography),
+      compactText(type, typeWidth, typeSize, typeWeight, p.typography),
       w - 12,
       y,
       muted,
       typeSize,
-      450,
+      typeWeight,
       'right',
       typeWidth,
     )
@@ -701,9 +726,9 @@ export function frameTitle(o: Item, style: Typography) {
   const name = frameName(o.label)
   const font = o.typography ?? style
   const measure = (text: string) => width(text, o.font, o.weight, font)
-  const text = compactText(name, Math.max(72, o.w - 38), o.font, o.weight, font)
+  const text = compactText(name, Math.max(72, o.w - 20), o.font, o.weight, font)
   const h = Math.max(26, Math.ceil(o.font * 1.25) + 8)
-  return { x: o.x, y: o.y - h - 6, w: Math.ceil(measure(text)) + 38, h, text }
+  return { x: o.x, y: o.y - h - 6, w: Math.ceil(measure(text)) + 20, h, text }
 }
 function frameExtent(o: Item, style: Typography) {
   const title = frameTitle(o, style)
@@ -732,19 +757,20 @@ export function labelInk(o: Item, dark: boolean) {
   return !o.customInk && dark && o.fill === 'none' && ['#262b38', '#202942'].includes(o.ink) ? '#eef0f7' : o.ink
 }
 function drawBoardItem(p: Paint, o: Item, dark: boolean, editing: boolean, owner?: Item) {
+  if (o.customBoardFill && o.fill !== 'none') dark = readable(o.fill) === '#ffffff'
   const ink = dark ? '#f6f8fd' : '#1c273b'
   const muted = dark ? '#c1cada' : '#4b5a70'
   const { w, h } = o
-  p.typography = 'Sans-serif'
+  p.typography = o.typography ?? 'Sans-serif'
   if (o.kind === 'stack') {
     const tone = cardTone(o)
     const accent = dark ? tone.bright : tone.accent
     const count = String(o.count ?? 0)
     const size = Math.max(24, width(count, 12, 600) + 14)
-    p.line(outline(o), 'none', 0, dark ? tone.stackDark : tone.stackLight, false, 5)
+    p.line(outline(o), o.color, o.sw, o.customBoardFill ? o.fill : dark ? tone.stackDark : tone.stackLight, false, 5)
     p.line(o.fold ? 'M18 18L23 23L18 28' : 'M15 21L20 26L25 21', accent, 1.9)
     if (!editing)
-      p.label(compactText(o.label, w - size - 62, 15, 650, p.typography), 36, 23, ink, 15, 650, 'left')
+      p.label(compactText(o.label, w - size - 62, o.font, o.weight, p.typography), 36, 23, ink, o.font, o.weight, 'left')
     p.line(rect(w - 13 - size, 12, size, 22, 11), 'none', 0, accent + '26')
     p.label(count, w - 13 - size / 2, 23, dark ? accent : ink, 12, 600)
     if (!o.fold && p.controls && !o.lock) {
@@ -757,11 +783,11 @@ function drawBoardItem(p: Paint, o: Item, dark: boolean, editing: boolean, owner
   const tone = cardTone(o, owner)
   const accent = dark ? tone.bright : tone.accent
   const content = cardLayout(o, width)
-  p.line(outline(o), 'none', 0, dark ? tone.dark : tone.light, false, 8)
+  p.line(outline(o), o.color, o.sw, o.customBoardFill ? o.fill : dark ? tone.dark : tone.light, false, 8)
   p.line(rect(0, 9, 4, h - 18, 2), 'none', 0, accent)
   if (!editing)
     content.title.forEach((t, i) =>
-      p.label(t, 18, content.title.length === 1 && h === 54 ? 27 : 25 + i * 20, ink, 15, 650, 'left'),
+      p.label(t, 18, content.title.length === 1 && h === 54 ? 27 : 15 + (i + .5) * content.spacing, ink, o.font, o.weight, 'left'),
     )
   if (content.description.length) p.icon('document', w - 22, 25, 15, accent)
   content.description.forEach((t, i) => p.label(t, 18, content.descY + 9 + i * 18, muted, 13, 400, 'left'))
@@ -784,7 +810,7 @@ export function drawItem(
   p.typography = o.typography ?? style
   if (o.a) {
     p.begin(0, 0, 0, 1, o.alpha)
-    drawWire(p, o, map)
+    drawWire(p, o, map, edit)
     p.end()
     return
   }
@@ -824,8 +850,7 @@ export function drawItem(
     p.line(outline(o), o.color, o.sw, o.fill)
     if (!edit) {
       p.line(rect(0, y, title.w, title.h, 6), o.color, Math.min(1, o.sw), o.fill)
-      p.icon('section', 15, mid, 15, ink)
-      p.label(title.text, 28, mid, ink, o.font, o.weight, 'left')
+      p.label(title.text, 10, mid, ink, o.font, o.weight, 'left')
     }
   } else if (k === 'card' || k === 'stack') {
     drawBoardItem(p, o, dark, edit, map.get(o.stackId))
@@ -941,12 +966,15 @@ export class Scene {
   buckets = new Map<string, number[]>()
   giant: number[] = []
   private changing: Item[] = []
+  // Only stable scenes can reuse geometry. Drag previews and reflows mutate endpoints in place.
+  private wireLayouts?: WeakMap<Item, WireLayout>
   constructor(
     items: Item[],
     typography: Typography = 'Sans-serif',
     from?: Scene,
     drag?: { base: Scene; ids: Set<string> },
   ) {
+    if (!from && !drag) this.wireLayouts = new WeakMap()
     this.typography = typography
     this.items = items
     const g = graph(items)
@@ -1007,13 +1035,27 @@ export class Scene {
   }
   private measure(o: Item) {
     const b = o.kind === 'frame' ? frameExtent(o, this.typography) : extent(o, this.map)
-    return o.a && o.label ? bounds([b, labelBounds(o, this.map, this.typography)]) : b
+    if (!o.a) return b
+    const boxes = [b]
+    if (o.label) boxes.push(labelBounds(o, this.map, this.typography))
+    if (o.startSize || o.endSize) {
+      const pts = routeGeometry(o, this.map).pts
+      const styles = tips(o)
+      for (const i of [0, 1]) {
+        const size = i ? o.endSize : o.startSize
+        if (!size || styles[i] === 'None') continue
+        const point = i ? pts.at(-1) : pts[0]
+        boxes.push(expand({x:point.x,y:point.y,w:0,h:0}, 11 * size / 100))
+      }
+    }
+    return boxes.length === 1 ? b : bounds(boxes)
   }
   transformPreview(ids: Set<string>) {
     const items = this.items.map(o => ids.has(o.id) ? { ...o } : o)
     return new Scene(items, this.typography, undefined, { base: this, ids })
   }
   updateGeometry(changes: Item[]) {
+    this.wireLayouts = undefined
     for (const item of changes) {
       Object.assign(this.map.get(item.id)!, item)
       if (item.kind === 'frame') frameCache.delete(this.map)
@@ -1039,6 +1081,7 @@ export class Scene {
     return bounds(list.map((o) => expand(this.extents.get(o.id) || o, Math.max(1, o.sw / 2))))
   }
   paint(p: Paint, viewport?: Box, edit?: string, zoom = 1, draftLabel?: string) {
+    p.wireLayouts = viewport && p.ctx ? this.wireLayouts : undefined
     p.controls = !!viewport
     const items = viewport ? this.candidates(viewport) : this.visible
     const view = viewport && expand(viewport, 22)
@@ -1071,6 +1114,7 @@ export class Scene {
       } else {
         let item = o
         if (edit === o.id && draftLabel !== undefined) {
+          if (o.a) item = { ...o, label: draftLabel || '  ', labelPill: false }
           if (o.kind === 'mind') item = editingTopic(o, draftLabel, this.typography, this.modes.get(o.id))
           if (o.listStyle) item = fitCanvasText(o, draftLabel, this.typography)
           else if (o.kind === 'note') item = { ...o, h: noteLayout(o, draftLabel, this.typography).h }
@@ -1085,6 +1129,7 @@ export class Scene {
         )
       }
     }
+    p.wireLayouts = undefined
     return seen
   }
 }

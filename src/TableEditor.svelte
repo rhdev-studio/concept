@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from './Dropdown.svelte'
   import { onMount, tick } from 'svelte'
   import { SmilePlus } from '@lucide/svelte'
   import Icon from './Icon.svelte'
@@ -160,6 +161,10 @@
     if (key === 'pk' && f.pk) f.nullable = false
     if (key === 'nullable' && f.nullable) f.pk = false
     draft.fields = draft.fields
+  }
+  function columnLabel(fields: {id:string;name:string;type:string}[], id:string) {
+    const f = fields.find(field => field.id === id)
+    return f ? f.name + ' · ' + f.type : 'Entire table'
   }
   function complete(i: number) {
     if (!draft.fields[i]) return
@@ -408,10 +413,6 @@
       <div class="column-grid column-head" aria-hidden="true">
         <span></span><span>Column</span><span>Type</span><span>Null</span><span>Key</span>
       </div>
-      <datalist id="db-types"
-        >{#each [...types, 'VARCHAR(255)', 'DECIMAL(10,2)'] as type}<option value={type}
-          ></option>{/each}</datalist
-      >
       {#each draft.fields as f, i (f.id)}
         {@const badges = flags
           .slice(0, 3)
@@ -465,20 +466,10 @@
               e.currentTarget.select()
             }}
           />
-          <input
-            class="data-type"
-            aria-label={'Data type ' + (i + 1)}
-            list="db-types"
-            placeholder="Search types"
-            bind:value={f.type}
-            spellcheck="false"
-            autocomplete="off"
-            on:focus={(e) => {
-              current = i
-              e.currentTarget.select()
-            }}
-            on:blur={() => complete(i)}
-          />
+          <Dropdown editable label={'Data type ' + (i + 1)} value={f.type}
+            options={[...types, 'VARCHAR(255)', 'DECIMAL(10,2)']}
+            icon={v => v === 'JSON' ? 'json' : v === 'UUID' ? 'key' : /DATE|TIME/.test(v) ? 'recent' : v === 'BOOLEAN' ? 'check' : /TEXT|CHAR/.test(v) ? 'text' : 'number'}
+            enter={() => current = i} leave={() => complete(i)} choose={v => f.type = v} />
           <button
             class="nullable"
             class:active={f.nullable}
@@ -578,14 +569,9 @@
         >Use pk, fk, unique, null or a reference like <code>user_id uuid [ref: &gt; users.id]</code>.</small
       >
       <div class="row paste-options">
-        <select
-          aria-label="Paste mode"
-          value={replace ? 'replace' : 'append'}
-          on:change={(e) => (pasteMode = e.currentTarget.value === 'replace' ? 'replace' : 'append')}
-        >
-          <option value="append">Append columns</option>
-          <option value="replace">Replace columns</option>
-        </select>
+        <Dropdown label="Paste mode" value={replace ? 'replace' : 'append'} options={['append','replace']}
+          display={v => v === 'append' ? 'Append columns' : 'Replace columns'} icon={v => v === 'append' ? 'plus' : 'restore'}
+          choose={v => pasteMode = v === 'replace' ? 'replace' : 'append'} />
         <span class="spacer"></span>
         {#if parsed.count}<strong
             >{parsed.count}
@@ -612,11 +598,7 @@
         {@const problem = relationProblem(link, tables)}
         <fieldset class="relation" disabled={link.lock} class:highlight={edit.relationship === link.id}>
           <div class="row rel-title">
-            <select aria-label={'Cardinality ' + (i + 1)} bind:value={link.arrow}>
-              {#each cardinalities as arrow}<option
-                  >{arrow}</option
-                >{/each}
-            </select>
+            <Dropdown label={'Cardinality ' + (i + 1)} value={link.arrow} options={cardinalities} choose={v => link.arrow = v} />
             <span class="spacer"></span>
             <button
               title="Reverse direction"
@@ -640,22 +622,12 @@
                 {#if local === end}
                   <strong class="ellipsis">{draft.label || 'This table'}</strong>
                 {:else}
-                  <select
-                    aria-label={caption[end] + ' table ' + (i + 1)}
-                    value={table.id}
-                    on:change={(e) => setTable(i, end, e.currentTarget.value)}
-                  >
-                    {#each tables as t}<option value={t.id}>{t.label}</option>{/each}
-                  </select>
+                  <Dropdown label={caption[end] + ' table ' + (i + 1)} value={table.id} options={tables.map(t => t.id)}
+                    display={v => tables.find(t => t.id === v)?.label || 'Table'} icon={() => 'table'} choose={v => setTable(i,end,v)} />
                 {/if}
-                <select
-                  aria-label={caption[end] + ' column ' + (i + 1)}
-                  value={table.fields.some((f) => f.id === link[end].field) ? link[end].field : ''}
-                  on:change={(e) => setColumn(i, end, e.currentTarget.value)}
-                >
-                  <option value="">Entire table</option>
-                  {#each table.fields as f}<option value={f.id}>{f.name} · {f.type}</option>{/each}
-                </select>
+                <Dropdown label={caption[end] + ' column ' + (i + 1)} value={table.fields.some(f => f.id === link[end].field) ? link[end].field : ''}
+                  options={['', ...table.fields.map(f => f.id)]} display={v => columnLabel(table.fields,v)}
+                  icon={v => v ? 'list' : 'table'} choose={v => setColumn(i,end,v)} />
               </div>
             {/each}
           </div>

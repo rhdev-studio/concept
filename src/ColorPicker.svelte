@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import Icon from './Icon.svelte'
-  import { fromHSV, toHSV, parseHex, palette } from './colors'
+  import { fromHSV, toHSV, parseHex, palette, colorPairs } from './colors'
 
+  export let presets = false
+  let quick = false
   export let value: string
   export let label: string
   export let removable: boolean
@@ -12,7 +14,7 @@
   let panel: HTMLDialogElement
   let field: HTMLInputElement
   let h = 0, s = 0, v = 1
-  let mode = 'Picker'
+  let mode = 'Swatches'
   let session: symbol
   let feedback = ''
   let timer: ReturnType<typeof setTimeout>
@@ -23,15 +25,32 @@
   function position() {
     if (!panel?.open) return
     const anchor = trigger.getBoundingClientRect()
-    const edge = trigger.closest('aside').getBoundingClientRect().left
+    const aside = trigger.closest('aside')
+    if (!aside) {
+      const left = anchor.left + (anchor.width - panel.offsetWidth) / 2
+      const top = anchor.bottom + panel.offsetHeight + 14 < innerHeight ? anchor.bottom + 8 : anchor.top - panel.offsetHeight - 8
+      panel.style.left = Math.max(8, Math.min(left, innerWidth - panel.offsetWidth - 8)) + 'px'
+      panel.style.top = Math.max(8, top) + 'px'
+      return
+    }
+    const edge = aside.getBoundingClientRect().left
     const x = edge - panel.offsetWidth - 8
     const y = anchor.top - panel.offsetHeight / 2 + anchor.height / 2
     panel.style.left = (x > 8 ? x : (innerWidth - panel.offsetWidth) / 2) + 'px'
     panel.style.top = Math.max(8, Math.min(y, innerHeight - panel.offsetHeight - 8)) + 'px'
   }
 
-  function open() {
-    mode = 'Picker'
+  async function custom() {
+    quick = false
+    await tick()
+    position()
+    field.focus({preventScroll:true})
+    field.select()
+  }
+  async function open() {
+    quick = presets
+    await tick()
+    mode = 'Swatches'
     feedback = ''
     setColor(value)
     panel.showModal()
@@ -104,7 +123,20 @@
 <dialog bind:this={panel} aria-label={label + ' color picker'}
   on:keydown|stopPropagation
   on:pointerdown={(e) => { if (e.target === panel) panel.close() }}>
-  <div class="body">
+  {#if quick}
+    <div class="stroke-presets">
+      <div class="swatches color-pairs" role="group" aria-label={label === 'Text' ? 'Text colors' : 'Stroke colors'}>
+        {#each colorPairs as pair}
+          <button type="button" style:--preset-fill={pair.fill} style:--preset-stroke={pair.color}
+            title={pair.name + ' · ' + pair.color.toUpperCase()} aria-label={pair.name + (label === 'Text' ? ' text' : ' stroke')}
+            aria-pressed={pair.color.toUpperCase() === hex}
+            on:click={() => { change(pair.color); panel.close() }}></button>
+        {/each}
+      </div>
+      <button type="button" class="custom" on:click={custom}><span></span>Custom color</button>
+    </div>
+  {/if}
+  <div class="body" hidden={quick}>
     {#if mode === 'Picker'}
       <div class="pad" style:--hue={'hsl(' + h + ' 100% 50%)'}
         role="slider" tabindex="0" aria-label="Saturation and brightness"
@@ -138,12 +170,15 @@
       <span class="sample" class:transparent={!hex} style:background-color={hex || 'var(--sub)'}></span>
     </div>
     <div class="row picker-actions">
-      <select aria-label="Color mode" bind:value={mode}>
-        <option>Picker</option>
-        <option>Swatches</option>
-      </select>
+      <div class="color-mode" role="group" aria-label="Color mode">
+        {#each ['Swatches', 'Picker'] as option}
+          <button type="button" aria-pressed={mode === option} on:click={() => mode = option}>
+            <Icon name={option === 'Swatches' ? 'tiles' : 'pipette'} size={13} />{option}
+          </button>
+        {/each}
+      </div>
       <span class="spacer"></span>
-      <span aria-live="polite">{feedback}</span>
+      <span class="feedback" aria-live="polite">{feedback}</span>
       {#if removable && !feedback}
         <button class="icon" title="Transparent" aria-label="Transparent" on:click={() => setColor('none')}>
           <span class="sample transparent"></span>
@@ -181,6 +216,11 @@
     box-shadow: 0 0 0 1px var(--separator), var(--pop);
   }
   dialog::backdrop { background: transparent }
+  .stroke-presets { padding: 10px }
+  .stroke-presets .color-pairs { margin: 0 0 8px }
+  .custom { display:flex; gap:9px; align-items:center; width:100%; padding:8px; border-radius:6px; color:var(--ink); background:var(--sub) }
+  .custom:hover { background:var(--hover) }
+  .custom span { width:16px; height:16px; border-radius:50%; background:conic-gradient(#ef5350,#ffd54f,#56c596,#42a5f5,#ab64ee,#ef5350) }
   .body { padding: 14px 14px 0 }
   .pad, .tones {
     height: 144px;
@@ -245,13 +285,19 @@
     font: 14px ui-monospace, monospace;
   }
   .entry span { position: absolute; right: 6px; top: 6px; pointer-events: none }
+  .color-mode { display:flex; padding:3px; background:var(--sub); border-radius:8px; gap:2px }
+  .color-mode button { display:flex; align-items:center; gap:4px; padding:0 6px; height:26px; border-radius:5px; color:var(--muted); font-size:11px }
+  .color-mode button:hover { color:var(--ink) }
+  .color-mode button[aria-pressed=true] { background:var(--bg); color:var(--ink); box-shadow:0 1px 3px #0002 }
+  .row.picker-actions { gap:2px; padding-inline:6px }
   .picker-actions {
     border-top: 1px solid var(--separator);
     margin: 14px -14px 0;
     padding: 6px 10px;
     font-size: 12px;
   }
-  .picker-actions select { background-color: transparent; padding-left: 4px; cursor: pointer }
+
+  .feedback:not(:empty) { position:absolute; bottom:52px; right:15px; background:var(--bg); padding:3px 6px; border-radius:5px }
   .picker-actions .sample { width: 16px; height: 16px; border-radius: 4px }
   .tones { display: flex; gap: 3px; height: 194px; padding-bottom: 12px }
   .tones div { display: grid; flex: 1; gap: 2px }

@@ -1063,3 +1063,314 @@ test('Manual backup writes a restorable library including the list style', async
   assert.equal(copy.listStyle, 'number')
   assert.equal(copy.label, o.label)
 })
+
+test('All endpoint styles round-trip and render at both ends of a connector', async () => {
+  const {tipStyles, markers} = await import('../src/lineStyles.ts')
+  assert.equal(tipStyles.length, 36)
+  const wires = tipStyles.map((style, i) => wire({x:0,y:i*50},{x:300,y:i*50},
+    {startTip:style,endTip:style,sw:3,dash:'dotted',labelPill:true,label:'Yes'}))
+  const payload = {version:1,format:'concept-library',folders:[],docs:[],
+    templates:[{name:'Endpoints',pages:[page('Line ends',wires)]}]}
+  const restored = (await importData(new Blob([JSON.stringify(payload)]))).templates[0].pages[0]
+  assert.deepEqual(restored.items.map(o => o.startTip), tipStyles)
+  for (const o of restored.items) {
+    const svg = vector(page('Wire',[o]))
+    assert.doesNotMatch(svg, /NaN|undefined|Infinity/)
+    assert.match(svg,/stroke-dasharray="0 /)
+    assert.match(svg,/stroke="#d1d7e2"/)
+    const marker = markers[o.endTip]
+    if (marker.path) assert.equal(svg.split('d="' + marker.path + '"').length, 3, o.endTip)
+  }
+})
+
+test('Diamond, circle and dot attach by their center, including on rotated lines', () => {
+  for (const [style,offset] of [['Diamond',8],['Circle',5],['Dot',5]]) {
+    const o = wire({x:20,y:30},{x:20,y:230},{startTip:style,endTip:style,route:'Straight'})
+    const svg = vector(page('Anchors',[o]))
+    for (const [y,angle] of [[30,90],[230,-90]]) {
+      assert.ok(svg.includes('translate(20 '+y+') rotate('+angle+') scale(1)" opacity="1"><g transform="translate(-'+offset+' 0)'), style)
+    }
+  }
+})
+
+test('Wire patterns, label backgrounds and editing respect old files and undo', async () => {
+  const { Paint } = await import('../src/render.ts')
+  const o = wire({x:0,y:0},{x:200,y:0},{label:'Go',dash:true})
+  const e = editor([o])
+  const before = vector(e.page)
+  assert.match(before,/stroke-dasharray="7 5"/)
+  assert.doesNotMatch(before,/#d1d7e2/)
+  e.select([o.id])
+  e.patch({labelPill:true,dash:'dotted',sw:2})
+  const after = vector(e.page)
+  assert.match(after,/stroke-dasharray="0 5.2"/)
+  assert.match(after,/stroke="#d1d7e2"/)
+  const p = new Paint()
+  e.scene.paint(p,undefined,o.id,1,'Draft')
+  assert.doesNotMatch(p.svg.join(''),/<text|#d1d7e2/)
+  assert.match(p.svg.join(''),/label-gap/)
+  e.undo()
+  assert.equal(vector(e.page),before)
+  e.patch({dash:false})
+  assert.doesNotMatch(vector(e.page),/stroke-dasharray/)
+})
+
+test('Independent marker sizes survive stroke edits, swapping, undo and export', () => {
+  const w = wire({x:10,y:20},{x:210,y:20},{route:'Straight',startTip:'Diamond',startSize:150,endSize:75})
+  const e = editor([w])
+  e.select([w.id])
+  e.patch({sw:6})
+  const svg = vector(e.page)
+  assert.match(svg,/translate\(10 20\) rotate\(0\) scale\(1.5\)/)
+  assert.match(svg,/translate\(210 20\) rotate\(180\) scale\(0.75\)/)
+  e.swapMarkers()
+  const changed = e.selected[0]
+  assert.deepEqual([changed.startTip,changed.startSize,changed.endTip,changed.endSize],['Arrow',75,'Diamond',150])
+  assert.deepEqual([changed.a,changed.b,changed.sw],[w.a,w.b,6])
+  e.undo()
+  assert.equal(vector(e.page),svg)
+})
+
+test('Empty clicks and small selection boxes inside a connector bounding box miss the wire', () => {
+  const o = wire({x:0,y:0},{x:200,y:200},{route:'Straight'})
+  const e = editor([o])
+  e.hit = () => undefined
+  const select = (x,y,dx,dy) => {
+    e.down(event(x,y))
+    e.motion(event(x+dx,y+dy))
+    e.up(event(x+dx,y+dy))
+    return e.selected.length
+  }
+  assert.equal(select(20,150,0,0),0)
+  assert.equal(select(20,150,1,1),0)
+  assert.equal(select(20,150,30,10),0)
+  assert.equal(select(80,110,40,0),1)
+})
+
+test('Last edited connector style survives reopening and applies to previews and every path', async () => {
+  const { connectorStyle, loadConnectorStyle } = await import('../src/connectorStyle.ts')
+  const original = wire({x:0,y:0},{x:150,y:0},{label:'Only here',labelAt:.2})
+  const old = wire({x:0,y:50},{x:150,y:50})
+  const e = editor([original,old])
+  let saved
+  e.hooks.saveConnectorStyle = style => saved = JSON.stringify(style)
+  e.select([original.id])
+  e.patch({color:'#A135B2',sw:4,dash:'dotted',corner:'Curved',labelPill:true,
+    startTip:'Diamond',endTip:'Dot',startSize:175,endSize:65})
+  const expected = connectorStyle(e.selected[0])
+  assert.deepEqual(e.connectorDefaults,expected)
+  e.swapMarkers()
+  assert.equal(e.connectorDefaults.startSize,65)
+  e.undo()
+  assert.deepEqual(e.connectorDefaults,expected)
+  e.select([old.id])
+  e.patch({label:'Another label'})
+  assert.deepEqual(loadConnectorStyle(saved),expected)
+  assert.equal(loadConnectorStyle('invalid'),undefined)
+  assert.equal(loadConnectorStyle(JSON.stringify({...expected,endSize:-100})),undefined)
+  for (const [key, route] of routes) {
+    const fresh = editor()
+    fresh.connectorDefaults = loadConnectorStyle(saved)
+    fresh.setTool(key)
+    fresh.down(event(0,0))
+    fresh.motion(event(250,140))
+    assert.deepEqual(connectorStyle(fresh.drag.draft),expected)
+    fresh.up(event(250,140))
+    const link = fresh.selected[0]
+    assert.deepEqual(connectorStyle(link),expected)
+    assert.equal(link.route,route)
+    assert.equal(link.label,'')
+    assert.equal(link.labelAt,undefined)
+  }
+})
+
+test('Quick flow uses the saved style and database connections keep their cardinality', async () => {
+  const {connectorStyle} = await import('../src/connectorStyle.ts')
+  const style = connectorStyle(wire({x:0,y:0},{x:80,y:0},{color:'#177799',dash:true,sw:3,startTip:'Dot',endTip:'Square'}))
+  const node = make(symbolKeys[0],320,220,160,82,'Step')
+  const e = editor([node])
+  e.connectorDefaults = style
+  e.w = 1200
+  e.h = 900
+  e.select([node.id])
+  e.previewStep('right')
+  e.addStep('right')
+  assert.deepEqual(connectorStyle(e.page.items[1]),style)
+  const db = editor([table('a',0,0), table('b',500,230)])
+  db.connectorDefaults = style
+  db.setTool('connector')
+  db.down(event(252,49))
+  db.motion(event(500,279))
+  db.up(event(500,279))
+  assert.equal(db.selected[0].arrow,'One to many')
+  assert.equal(db.selected[0].startTip,undefined)
+  assert.equal(db.selected[0].color,style.color)
+})
+
+test('Each shape, symbol, text, sticky note, frame, table, mind map, card and stack tool restores only its own style across documents', async () => {
+  const {styleTools,toolStyle,loadToolStyles} = await import('../src/toolStyle.ts')
+  const box = {x:10,y:20,w:250,h:110}
+  const src = editor()
+  for (const kind of ['note', 'frame', 'entity', 'mind', 'card', 'stack']) assert.ok(styleTools.has(kind))
+  const items = [...styleTools].map(kind => src.create(kind,box))
+  const e = editor(items)
+  const expected = new Map()
+  let raw
+  e.hooks.saveToolStyles = styles => raw = JSON.stringify(Object.fromEntries(styles))
+  items.forEach((item,i) => {
+    e.select([item.id])
+    e.patch({fill:'#ffeecc',color:'#334455',sw:i+1,radius:i,typography:i%2?'Mono':'Serif',
+      font:14+i,weight:i%2?600:450,ink:'#224466',customInk:true})
+    expected.set(item.kind,toolStyle(e.selected[0]))
+    e.patch({label:'Private label'})
+  })
+  const reopened = editor()
+  reopened.toolDefaults = loadToolStyles(raw)
+  assert.deepEqual(reopened.toolDefaults,expected)
+  for (const [kind,style] of expected) {
+    const next = reopened.create(kind,{...box,x:100})
+    assert.deepEqual(toolStyle(next),style)
+    if (kind === 'mind') assert.equal(next.x + next.w / 2,207)
+    else assert.equal(next.x,100)
+    assert.notEqual(next.label,'Private label')
+  }
+  assert.equal(loadToolStyles('oops').size,0)
+})
+
+test('Mixed shape edits, undo and redo update each affected tool without changing other defaults', () => {
+  const r = make('rect',10,10,100,100), c = make('ellipse',200,20,50,50)
+  const e = editor([r,c])
+  e.select([r.id,c.id])
+  e.patch({sw:4})
+  e.select([r.id])
+  e.patch({sw:8})
+  assert.equal(e.create('rect',r).sw,8)
+  assert.equal(e.create('ellipse',c).sw,4)
+  e.undo()
+  assert.equal(e.create('rect',r).sw,4)
+  e.undo(true)
+  assert.equal(e.create('rect',r).sw,8)
+  assert.equal(e.create('text',r).sw,1)
+})
+
+test('Each drawing tool restores its own settings on new strokes', async () => {
+  const { loadBrushes } = await import('../src/brushStyle.ts')
+  const e = editor(), saved = new Map()
+  e.brushes = loadBrushes()
+  e.hooks.saveBrush = (name, style) => saved.set(name, JSON.stringify(style))
+  const names = ['pencil', 'pen', 'marker', 'highlighter']
+  const styles = names.map((_, i) => ({
+    color: '#abcdef'.replace('a', String(i)), sw: i + 2, alpha: (i + 1) / 4,
+    smooth: i / 3, pressure: i % 2 === 1,
+  }))
+  for (const [i, name] of names.entries()) {
+    e.setTool(name)
+    e.updateBrush(styles[i])
+  }
+  const fresh = editor()
+  fresh.brushes = loadBrushes(name => saved.get(name))
+  for (const [i, name] of names.entries()) {
+    fresh.setTool(name)
+    fresh.down(event(0, 0))
+    fresh.motion(event(100, 100))
+    fresh.up(event(100, 100))
+    const drawn = fresh.page.items.at(-1)
+    assert.equal(drawn.brush, name)
+    for (const [k, v] of Object.entries(styles[i])) assert.equal(drawn[k], v, name + ' ' + k)
+  }
+  saved.set('pen', '{')
+  const recovered = loadBrushes(name => saved.get(name))
+  assert.deepEqual(recovered.pen, loadBrushes().pen)
+  assert.deepEqual(recovered.marker, styles[2])
+})
+
+test('Add card uses card preferences inside a separately styled stack and exports both', () => {
+  const s = stack(0, 0), c = card(400, 0)
+  const e = boardEditor([s, c])
+  e.editText = e.reveal = () => {}
+  e.select([c.id])
+  e.patch({fill:'#123456', color:'#abcdef', sw:3, typography:'Mono', font:22, weight:700})
+  e.select([s.id])
+  e.patch({fill:'#eeffcc', color:'#334455', sw:2, typography:'Serif'})
+  e.addCard(e.selected[0])
+  const next = e.selected[0]
+  assert.equal(next.stackId, s.id)
+  assert.equal(next.typography, 'Mono')
+  assert.equal(next.sw, 3)
+  const svg = vector({...e.page, items:e.page.items.filter(i => i.id !== c.id)})
+  for (const hex of ['#123456','#abcdef','#eeffcc','#334455']) assert.ok(svg.includes(hex),hex)
+})
+
+test('Shift arrow previews follow screen directions as a flowchart symbol rotates', async () => {
+  const { flowSideForKey } = await import('../src/flowSteps.ts')
+  for (const r of [0, 90, 180, -90]) {
+    const source = make('process', 320, 220, 160, 82, 'Plan', {r})
+    const engine = editor([source])
+    engine.select([source.id])
+    for (const [key, dx, dy] of [['ArrowUp',0,-1], ['ArrowDown',0,1], ['ArrowRight',1,0], ['ArrowLeft',-1,0]]) {
+      const side = flowSideForKey(key, r)
+      engine.previewStep(side, 'decision')
+      const ghost = center(engine.preview.next)
+      const start = center(source)
+      assert.ok((ghost.x - start.x) * dx + (ghost.y - start.y) * dy > 0)
+      assert.equal(engine.page.items.length, 1)
+    }
+    engine.previewStep()
+    assert.equal(engine.preview, undefined)
+  }
+})
+
+test('Keyboard flow confirmation edits the new label and returns focus for the next step', () => {
+  const source = make('process', 320, 220, 160, 82, 'Plan')
+  const e = editor([source])
+  e.w = 1200
+  e.h = 900
+  e.select([source.id])
+  let focus
+  e.overlay.focus = () => focus = 'canvas'
+  e.overlay.parentElement = {appendChild() {}}
+  e.positionEditor = () => {}
+  const original = globalThis.document
+  globalThis.document = {}
+  document.createElement = () => ({
+    focus() { focus = 'editor' }, select() {}, remove() {}, setAttribute() {}, blur() { this.onblur() }
+  })
+  try {
+    e.previewStep('bottom', 'decision')
+    e.addStep('bottom', 'decision', true)
+    assert.equal(focus, 'editor')
+    const id = e.editing.id
+    assert.notEqual(id, source.id)
+    e.editor.value = 'Ready?'
+    e.editor.onkeydown({key:'Enter', preventDefault() {}, stopPropagation() {}})
+    assert.equal(focus, 'canvas')
+    assert.equal(e.selected[0].label, 'Ready?')
+    e.previewStep('right')
+    assert.equal(e.preview.source.id, id)
+  } finally {
+    if (original) globalThis.document = original
+    else delete globalThis.document
+  }
+})
+
+test('Brush width snaps near presets and stays free above 24 through 56 px', async () => {
+  const { snapBrushWidth, loadBrushes } = await import('../src/brushStyle.ts')
+  for (const n of [3,7,14,24]) assert.equal(snapBrushWidth(n-.5), n)
+  for (let n=24.5; n<=56; n+=.5) assert.equal(snapBrushWidth(n), n)
+  assert.equal(loadBrushes(() => '{"sw":56}').pen.sw, 56)
+})
+
+test('Canvas text fits its longest line and shrinks after deletion', () => {
+  const item = text(0, 0, 208, 42, 'Text')
+  const e = editor([item])
+  e.select([item.id])
+  e.patch({label:'x'.repeat(100)})
+  assert.ok(e.selected[0].w > 520)
+  e.patch({label:'short\nhi'})
+  const width = e.selected[0].w
+  assert.ok(width < 208)
+  e.patch({label:'short'})
+  assert.equal(e.selected[0].w, width)
+  e.patch({w:300})
+  assert.equal(e.selected[0].w, 300)
+})

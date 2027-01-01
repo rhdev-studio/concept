@@ -1,4 +1,4 @@
-import { type Page } from './model.ts'
+import { type Typography, type Page } from './model.ts'
 import { mapReferences, referenceTitle } from './references.ts'
 import { type Item, type Pt, make, center, inside, turn, pos, rotated, intersects, expand } from './model.ts'
 
@@ -125,7 +125,7 @@ export function labelTone(s: string) {
   for (const c of s.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0
   return cardColors[h % cardColors.length]
 }
-type Measure = (s: string, size: number, weight: number) => number
+type Measure = (s: string, size: number, weight: number, family?: Typography) => number
 function preview(value: string, limit: number, n: number, size: number, weight: number, measure: Measure) {
   const lines: string[] = []
   let rest = value.trim().slice(0, 1024).replace(/\s+/g, ' ')
@@ -207,9 +207,11 @@ function excerpt(text: string) {
 export function linkedPreview(o: PreviewCard) {
   return o[previewLabel] === undefined ? undefined : excerpt(o[previewLabel]).trim()
 }
-function measureCard(o: PreviewCard, measure: Measure) {
+function measureCard(o: PreviewCard, metric: Measure) {
+  const measure: Measure = (s, size, weight) => metric(s, size, weight, o.typography)
+  const spacing = Math.ceil(o.font * 4 / 3)
   const description = preview(linkedPreview(o) ?? excerpt(o.description ?? ''), 207, 3, 13, 400, measure)
-  const title = preview(o.label || 'Untitled card', description.length ? 185 : 207, 2, 15, 650, measure)
+  const title = preview(o.label || 'Untitled card', description.length ? 185 : 207, 2, o.font, o.weight, measure)
   const labels = o.labels || []
   const chips: { label: string; x: number; w: number; tone: (typeof cardColors)[number] }[] = []
   let x = 18
@@ -221,10 +223,10 @@ function measureCard(o: PreviewCard, measure: Measure) {
     x += w + 5
   }
   const more = labels.length - chips.length
-  const descY = 15 + title.length * 20 + 5
+  const descY = 15 + title.length * spacing + 5
   const chipY = descY + (description.length ? description.length * 18 : -5) + 11
   const h = labels.length ? chipY + 20 + 14 : Math.max(54, chipY + 4)
-  return { title, description, chips, more, x, descY, chipY, h }
+  return { spacing, title, description, chips, more, x, descY, chipY, h }
 }
 export const stackCards = (items: Item[], id: string) =>
   items.filter((o) => o.kind === 'card' && o.stackId === id).sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))

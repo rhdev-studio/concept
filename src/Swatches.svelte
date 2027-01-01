@@ -37,11 +37,7 @@
         }
       }}
     />
-    {#if label === 'Color'}
-      <input type="color" aria-label="Brush color" value={current} on:change={(e) => change(e.currentTarget.value)} />
-    {:else}
-      <ColorPicker {label} value={current} {change} {removable} />
-    {/if}
+    <ColorPicker label={label === 'Color' ? 'Brush' : label} value={current} {change} {removable} />
     <button
       type="button"
       class="expand-colors"

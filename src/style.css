@@ -779,14 +779,14 @@ canvas.laser {
   gap: 4px;
   font-size: 13px;
 }
-.quick button {
+.quick > button {
   height: 31px;
   padding: 0 7px;
 }
 .quick select {
   padding-block: 5px;
 }
-.quick input {
+.quick > input {
   margin: 0 5px;
 }
 .exitfocus {
@@ -814,6 +814,8 @@ input.inline-edit.frame-edit:focus {
   box-shadow: 0 0 0 2px var(--accent);
   outline: none;
 }
+input.inline-edit.frame-edit.title-edit,
+input.inline-edit.frame-edit.title-edit:focus { box-shadow:none; outline:none; background:transparent }
 textarea.inline-edit.canvas-text-edit,
 textarea.inline-edit.canvas-text-edit:focus {
   background: transparent;
@@ -1724,7 +1726,7 @@ pre {
   padding: 2px 10px;
   margin-bottom: 18px;
 }
-.libside > button {
+.libside > button, .folderRow > button:first-child {
   height: 34px;
   justify-content: flex-start;
   gap: 12px;
@@ -1732,7 +1734,7 @@ pre {
   font-weight: 500;
   color: var(--icon);
 }
-.libside > button.chosen {
+.libside > button.chosen, .folderRow.chosen {
   background: var(--on);
   color: var(--accent);
   font-weight: 600;
@@ -1768,7 +1770,7 @@ pre {
   margin-bottom: 16px;
   gap: 10px;
 }
-.libheading select {
+.libheading .dropdown-trigger {
   font-size: 13px;
   height: var(--field-height);
 }
@@ -2062,7 +2064,7 @@ pre {
     flex-wrap: wrap;
     gap: 4px;
   }
-  .libheading select {
+  .libheading .dropdown-trigger {
     width: 110px;
     font-size: 12px;
   }
@@ -2149,7 +2151,7 @@ pre {
   .popover button,
   .choices button,
   .inspector label,
-  .libside > button {
+  .libside > button, .folderRow > button:first-child {
     min-height: 40px;
   }
   .tab-caret {
@@ -2582,7 +2584,7 @@ pre {
 .db-editor .db-foot button:hover {
   background: var(--hover);
 }
-.db-scroll select {
+.db-scroll .dropdown-trigger {
   width: 100%;
 }
 .bulk {
@@ -2605,8 +2607,8 @@ pre {
 .paste-options {
   margin-top: 12px;
 }
-.paste-options select,
-.rel-title select {
+.paste-options .dropdown-trigger,
+.rel-title .dropdown-trigger {
   width: auto;
   max-width: 62%;
 }
@@ -2912,3 +2914,11 @@ pre {
     animation: topic-enter 170ms var(--release);
   }
 }
+
+.folderRow { display:flex; align-items:center; border-radius:6px; color:var(--icon) }
+.libside .folderRow > button:first-child { flex:1; min-width:0; color:inherit; padding-right:0 }
+.folderRow .icon { flex:none; color:inherit }
+.choices .folderSample svg { color:inherit }
+.libside .folderRow.dropTarget { background:var(--on); color:var(--accent); box-shadow:inset 0 0 0 2px var(--accent) }
+.doclink[draggable="true"] { cursor:grab }
+.doclink[draggable="true"]:active { cursor:grabbing }

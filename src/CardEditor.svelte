@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from './Dropdown.svelte'
   import { onMount, tick } from 'svelte'
   import { Editor } from '@tiptap/core'
   import {
@@ -505,6 +506,7 @@
     editor.view.focus()
   }
   function keyboard(event: KeyboardEvent) {
+    if (event.target instanceof Element && event.target.closest(".dropdown-list")) return
     if (event.isComposing) return
     const reference = event.target instanceof HTMLElement && event.target.closest<HTMLElement>('.canvas-reference')
     if (reference && (event.key === 'Enter' || event.key === ' ')) {
@@ -743,10 +745,8 @@
       </div>
       {#if !raw}
         <div class="format-bar row" role="group" aria-label="Text formatting">
-          <select aria-label="Text style" value={level} on:change={(e) => format(+e.currentTarget.value)}>
-            <option value={0}>Text</option>
-            {#each [1, 2, 3, 4, 5, 6] as n}<option value={n}>Heading {n}</option>{/each}
-          </select>
+          <Dropdown label="Text style" value={String(level)} options={['0','1','2','3','4','5','6']}
+            preview="heading" display={v => v === '0' ? 'Text' : 'Heading ' + v} choose={v => format(+v)} />
           {#each toolbar as tool, i}
             {#if [0, 4, 9].includes(i)}<span class="format-split"></span>{/if}
             {#if tool.name === 'Code block'}
@@ -826,21 +826,9 @@
           </form>
         {:else if editor?.isActive('codeBlock')}
           <div class="doc-inline code-options row">
-            <select
-              aria-label="Code language"
-              value={language}
-              on:change={(e) =>
-                editor
-                  .chain()
-                  .focus()
-                  .updateAttributes('codeBlock', { language: e.currentTarget.value || null })
-                  .run()}
-            >
-              <option value="">Plain text</option>
-              {#if language && !Object.hasOwn(languages, language)}<option value={language}>{language}</option
-                >{/if}
-              {#each Object.entries(languages) as [id, name]}<option value={id}>{name}</option>{/each}
-            </select>
+            <Dropdown label="Code language" value={language} options={['', ...language && !Object.hasOwn(languages, language) ? [language] : [], ...Object.keys(languages)]}
+              display={v => v ? languages[v] || v : 'Plain text'} icon={v => v ? 'svg' : 'text'}
+              choose={v => editor.chain().focus().updateAttributes('codeBlock', {language:v || null}).run()} />
             <span class="spacer"></span>
             <button class="btn" on:click={() => editor.chain().focus().exitCode().run()}>Exit code</button>
           </div>

@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte'
   import type { Engine } from './engine'
   import { center, rotated, intersects } from './model'
-  import { flowSides, type FlowSide } from './flowSteps'
+  import { flowSideForKey, flowSides, type FlowSide } from './flowSteps'
   import { symbols, symbolKeys, type SymbolKind } from './flowchart'
   import Icon from './Icon.svelte'
 
@@ -27,9 +27,23 @@
     side = undefined
     if (engine?.preview) engine.previewStep()
   }
+  export async function extend(key: string) {
+    const source = engine.flowSource
+    if (!source) return
+    const direction = flowSideForKey(key, source.r)
+    if (!direction) return
+    const button = controls.querySelector<HTMLButtonElement>('.' + direction)
+    if (!button) return
+    await open(direction, button)
+    if (side !== direction || !chooser) return
+    const selected = symbolKeys.findIndex(kind => kind === source.kind)
+    chooser.querySelectorAll('button')[selected]?.focus({preventScroll:true})
+  }
   function leave() {
     clearTimeout(closeTimer)
-    closeTimer = setTimeout(close, 200)
+    closeTimer = setTimeout(() => {
+      if (!chooser?.contains(document.activeElement)) close()
+    }, 200)
   }
   async function open(direction: FlowSide, button: HTMLButtonElement) {
     const source = engine?.flowSource
@@ -118,9 +132,21 @@
     on:wheel|nonpassive={(e) => { close(); engine.wheel(e) }}>
     {#each symbolKeys as kind, index}
       <button class="icon" title={symbols[kind].name} aria-label={'Connect ' + symbols[kind].name}
-        on:pointerenter={() => engine.previewStep(side, kind)}
+        on:pointerenter={(e) => {
+          if (chooser.contains(document.activeElement)) e.currentTarget.focus({preventScroll:true})
+          engine.previewStep(side, kind)
+        }}
         on:focus={() => engine.previewStep(side, kind)}
         on:keydown={(e) => {
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault()
+            e.stopPropagation()
+            if (!e.repeat) {
+              engine.addStep(side, kind, true)
+              close()
+            }
+            return
+          }
           const move = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4}[e.key]
           if (move) {
             e.preventDefault()

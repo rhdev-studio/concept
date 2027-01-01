@@ -13,7 +13,7 @@ import {
   tabIcons,
 } from './model.ts'
 import { raster, picture, vector } from './render.ts'
-export type Library = { docs: Doc[]; folders: string[]; templates: Template[] }
+export type Library = { docs: Doc[]; folders: string[]; colors?: Record<string,string>; templates: Template[] }
 let db: IDBDatabase
 export async function load(): Promise<Library | null> {
   db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -36,13 +36,13 @@ export async function load(): Promise<Library | null> {
     read(tx.objectStore('workspace').get('data')),
   ])
   if (!meta && !docs.length) return null
-  return { docs, folders: meta?.folders || [], templates: meta?.templates || [] }
+  return { docs, ...(meta?.colors ? { colors: meta.colors } : {}), folders: meta?.folders || [], templates: meta?.templates || [] }
 }
 export function save(lib: Library, docs: Doc[], meta = true) {
   return new Promise<void>((resolve, reject) => {
     if (!db) return reject(new Error('Storage unavailable'))
     const tx = db.transaction(['documents', 'workspace'], 'readwrite')
-    if (meta) tx.objectStore('workspace').put({ folders: lib.folders, templates: lib.templates }, 'data')
+    if (meta) tx.objectStore('workspace').put({ colors: lib.colors, folders: lib.folders, templates: lib.templates }, 'data')
     const store = tx.objectStore('documents')
     for (const d of docs) store.put(d)
     tx.oncomplete = () => resolve()
@@ -139,6 +139,9 @@ function validatePage(p: Page) {
     )
       throw Error()
     if (o.kind === 'connector' || o.a) {
+      if (o.dash != null && typeof o.dash !== 'boolean' && o.dash !== 'dotted') throw Error()
+      if ([o.startSize, o.endSize].some(n => n != null && (!finite(n) || n < 25 || n > 300))) throw Error()
+      if (o.labelPill != null && typeof o.labelPill !== 'boolean') throw Error()
       if (o.labelAt != null && (!finite(o.labelAt) || o.labelAt < 0 || o.labelAt > 1)) throw Error()
       if (o.labelOffset != null && !pt(o.labelOffset)) throw Error()
       if ([o.startTip, o.endTip].some(tip => tip != null && !tipStyles.includes(tip))) throw Error()

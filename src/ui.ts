@@ -1,6 +1,7 @@
 import { tools } from './toolkit.ts'
 export { tools }
 import {
+  Hash, Pipette, CalendarPlus, ArrowDownAZ,
   ArrowLeft,
   MousePointer2,
   CornerUpRight,
@@ -127,6 +128,7 @@ import {
   Focus,
 } from '@lucide/svelte'
 export const icons: Record<string, any> = {
+  number: Hash, pipette: Pipette, created: CalendarPlus, alphabetical: ArrowDownAZ,
   returnCard: ArrowLeft,
   select: MousePointer2,
   hand: Hand,
@@ -272,7 +274,10 @@ export const shortcuts = [
   ['Fit all content', 'Shift 1'],
   ['Zoom to selection', 'Shift 2'],
   ['Move or navigate', 'Arrow keys'],
-  ['Move 10 units', 'Shift + arrows'],
+  ['Move 10 units (except flowchart symbols)', 'Shift + arrows'],
+  ['Preview connected flowchart shape', 'Shift + arrows'],
+  ['Choose shape and confirm', 'Arrows · Enter'],
+  ['Edit mind map topic', 'Space'],
   ['Edit card title', 'Space'],
   ['Open card document', 'Enter'],
   ['Insert a block in a card', '/'],

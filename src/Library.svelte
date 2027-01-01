@@ -1,15 +1,41 @@
 <script lang="ts">
+  import Dropdown from './Dropdown.svelte'
   import Icon from './Icon.svelte'
   import { getPref, pref } from './ui'
   import type { Template, Doc } from './model'
   import { preview } from './previews'
-  export let lib: { docs: Doc[]; folders: string[]; templates: Template[] }
+  export let lib: { docs: Doc[]; folders: string[]; colors?: Record<string,string>; templates: Template[] }
   export let action: (name: string, arg?: any, event?: MouseEvent) => void
   export let section: string
   let query = '',
     list = getPref('list') === 'yes',
     sort = getPref('sort', 'Last modified'),
     sidebar = false
+  let dragged: Doc | null = null
+  let destination = ''
+  function endDrag() {
+    dragged = null
+    destination = ''
+  }
+  function startDrag(e: DragEvent, d: Doc) {
+    if (!e.dataTransfer || d.trash) return e.preventDefault()
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('application/x-concept-document', d.id)
+    dragged = d
+  }
+  function overFolder(e: DragEvent, f: string) {
+    if (!dragged || dragged.folder === f || !e.dataTransfer) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    destination = f
+  }
+  function dropDocument(e: DragEvent, f: string) {
+    if (!dragged || e.dataTransfer?.getData('application/x-concept-document') !== dragged.id) return
+    e.preventDefault()
+    const d = dragged
+    endDrag()
+    if (!d.trash && d.folder !== f) action('dropDocument', {doc: d, folder: f})
+  }
   const nav = [
     ['all', 'All documents'],
     ['recent', 'Recent'],
@@ -58,11 +84,24 @@
         on:click={() => action('folder')}><Icon name="plus" size={16} /></button
       >
     </div>
-    {#each lib.folders as f}<button
-        aria-current={folder === f ? 'page' : undefined}
-        class:chosen={folder === f}
-        on:click={() => go('folder:' + f)}><Icon name="folder" /><span class="ellipsis">{f}</span></button
-      >{/each}
+    {#each lib.folders as f}
+      <div class="folderRow" class:chosen={folder === f}
+        role="group" class:dropTarget={destination === f}
+        on:dragover={(e) => overFolder(e, f)}
+        on:dragleave={(e) => {
+          if (destination === f && !e.currentTarget.contains(e.relatedTarget as Node | null)) destination = ''
+        }}
+        on:drop={(e) => dropDocument(e, f)}>
+        <button aria-current={folder === f ? 'page' : undefined}
+          on:contextmenu|preventDefault={(e) => action('folderMenu', f, e)}
+          on:click={() => go('folder:' + f)}>
+          <span style:color={lib.colors?.['folder:'+f]} style="display:flex"><Icon name="folder" /></span>
+          <span class="ellipsis">{f}</span>
+        </button>
+        <button class="icon" title={'Folder options for '+f} aria-haspopup="menu"
+          on:click={(e) => action('folderMenu', f, e)}><Icon name="more" size={17}/></button>
+      </div>
+    {/each}
     <div class="spacer"></div>
     <button class:chosen={section === 'Trash'} on:click={() => go('Trash')}><Icon name="trash" />Trash</button
     >
@@ -94,12 +133,9 @@
       <div class="row libheading">
         <h1>{folder || section}</h1>
         <span class="spacer"></span>
-        {#if section !== 'Recent'}<select
-            aria-label="Sort documents"
-            bind:value={sort}
-            on:change={(e) => pref('sort', e.currentTarget.value)}
-            ><option>Last modified</option><option>Date created</option><option>Name</option></select
-          >{/if}
+        {#if section !== 'Recent'}<Dropdown label="Sort documents" value={sort} options={['Last modified','Date created','Name']}
+          icon={v => v === 'Name' ? 'alphabetical' : v === 'Date created' ? 'created' : 'recent'}
+          choose={v => { sort = v; pref('sort', v) }} />{/if}
         <div class="row segmented">
           {#each ['tiles', 'list'] as v}<button
               class="icon"
@@ -139,8 +175,9 @@
                 action('menu', doc, e)
               }}
             >
-              <button class="doclink" on:click={() => action(doc.trash ? 'restore' : 'open', doc)}>
-                <div class="preview"><img alt="" use:preview={doc.pages[0]} /></div>
+              <button class="doclink" draggable={!doc.trash}
+                on:dragstart={(e) => startDrag(e, doc)} on:dragend={endDrag} on:click={() => action(doc.trash ? 'restore' : 'open', doc)}>
+                <div class="preview"><img draggable="false" alt="" use:preview={doc.pages[0]} /></div>
                 <div class="docinfo">
                   <strong>{doc.name}</strong><small
                     >{doc.pages.length}

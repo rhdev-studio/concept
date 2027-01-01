@@ -4,6 +4,13 @@ import type { Scene } from './render.ts'
 
 export const flowSides = ['top', 'right', 'bottom', 'left'] as const
 export type FlowSide = (typeof flowSides)[number]
+export function flowSideForKey(key: string, rotation: number) {
+  const index = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'].indexOf(key)
+  if (index < 0) return
+  const turns = Math.round(rotation / 90) % 4
+  return flowSides[(index - turns + 4) % 4]
+}
+
 const opposite = { top: 'bottom', right: 'left', bottom: 'top', left: 'right' }
 
 function clearLane(scene: Scene, source: Item, target: Item, horizontal: boolean) {

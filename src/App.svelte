@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dropdown from './Dropdown.svelte'
   import { onMount, tick } from 'svelte'
   import type { Reference, ReadingPosition } from './references'
   import { isBoardItem } from './cards'
@@ -32,10 +33,15 @@
   } from './model'
   import { getPref, pref, tools, shortcuts, mod, titleCase } from './ui'
   import { groups, rail, preferredTool, groupFor, toolShortcut, routes } from './toolkit'
-  import WireControls from './WireControls.svelte'
+  import SelectionControls from './SelectionControls.svelte'
+  import ColorPicker from './ColorPicker.svelte'
+  import BrushControls from './BrushControls.svelte'
+  import { loadBrushes } from './brushStyle'
+  import { loadToolStyles } from './toolStyle'
+  import { loadConnectorStyle } from './connectorStyle'
   import { isRelation } from './model'
   import FlowControls from './FlowControls.svelte'
-  import { symbolKeys } from './flowchart'
+  import { isSymbol, symbolKeys } from './flowchart'
   import { holdMenu } from './hold'
   import { gallery } from './templates'
   import { preview } from './previews'
@@ -54,6 +60,7 @@
     inspector = getPref('inspector') === 'true'
   let main: HTMLCanvasElement,
     overlay: HTMLCanvasElement,
+    flowControls: FlowControls,
     engine: Engine,
     files: HTMLInputElement,
     pictures: HTMLInputElement,
@@ -326,6 +333,15 @@
     await tick()
     if (!main || !overlay) return
     engine = new Engine(main, overlay, p, {
+      saveBrush: (name, style) => pref('brush.' + name, JSON.stringify(style)),
+      saveToolStyles: styles => pref('toolStyles', JSON.stringify(Object.fromEntries(styles))),
+      saveConnectorStyle: (style, route) => {
+        pref('connectorStyle', JSON.stringify(style))
+        if (route && routes.has(route.toLowerCase())) {
+          lastTool.paths = route.toLowerCase()
+          pref('tool.paths', lastTool.paths)
+        }
+      },
       sync,
       edit: () => mark(),
       view: changeView,
@@ -342,6 +358,9 @@
       notify,
     })
     engine.dark = dark
+    engine.brushes = loadBrushes(name => getPref('brush.' + name))
+    engine.toolDefaults = loadToolStyles(getPref('toolStyles'))
+    engine.connectorDefaults = loadConnectorStyle(getPref('connectorStyle'))
     engine.clip = copied
     engine.clipPage = copiedPage
     engine.gridSnap = getPref('grid') === 'true'
@@ -503,7 +522,9 @@
     acceptLabel = button
     show('prompt')
   }
-  function confirmDelete(title: string, done: () => void) {
+  let confirmMessage = '', colorKey = ''
+  function confirmDelete(title: string, done: () => void, message = 'This page and its editing history will be removed.') {
+    confirmMessage = message
     promptTitle = title
     resolve = done
     show('confirm')
@@ -692,9 +713,47 @@
     if (doc) rows.unshift(['library', 'Document library', library])
     pop(e, rows, '', e.type === 'contextmenu' ? 'point' : 'below')
   }
+  function updateFolder(f: string, next: string) {
+    const key = 'folder:' + f
+    const colors = {...lib.colors}
+    if (next && colors[key]) colors['folder:' + next] = colors[key]
+    delete colors[key]
+    lib.colors = colors
+    lib.folders = next ? lib.folders.map(v => v === f ? next : v) : lib.folders.filter(v => v !== f)
+    for (const d of lib.docs) {
+      if (d.folder !== f) continue
+      d.folder = next
+      if (!next) d.trash = true
+      mark(d, false)
+    }
+    if (section === key) section = next ? 'folder:' + next : 'All documents'
+    mark(null, false, true)
+  }
+  function folderMenu(e: MouseEvent, f: string) {
+    const count = lib.docs.filter(d => d.folder === f && !d.trash).length
+    pop(e, [
+      ['pen', 'Rename', () => ask('Rename folder', f, next => {
+        if (next === f) return
+        if (lib.folders.includes(next)) return notify('A folder with that name already exists.')
+        updateFolder(f, next)
+      }, 'Rename')],
+      ['folder', 'Change color', () => {
+        colorKey = 'folder:' + f
+        show('folderColor')
+      }],
+      ['trash', 'Delete folder', () => confirmDelete('Delete “' + f + '”?', () => updateFolder(f, ''),
+        count ? 'The folder will be removed. ' + count + (count === 1 ? ' document' : ' documents') + ' will move to Trash, where you can restore them.' : 'This empty folder will be removed.'), '', false, true]
+    ], '', e.type === 'contextmenu' ? 'point' : 'below')
+  }
   let moving: Doc
   function libraryAction(name: string, d?: any, event?: MouseEvent) {
     if (name === 'new') newDoc(d)
+    if (name === 'dropDocument') {
+      d.doc.folder = d.folder
+      mark(d.doc)
+      notify('Moved to ' + d.folder)
+    }
+    if (name === 'folderMenu') folderMenu(event, d)
     if (name === 'folder')
       ask(
         'New folder',
@@ -848,6 +907,7 @@
         )
       else if (o.kind === 'mind')
         rows.unshift(
+          ['text', 'Edit topic', () => engine.editText(o), 'Space', selected.length !== 1 || !!o.lock],
           ['plus', 'Child topic', () => engine.addTopic(), 'Tab', !!o.lock],
           ['note', o.topicNote ? 'Edit note' : 'Add note', () => engine.openTopicNote(), 'Shift N', selected.length !== 1 || !!o.lock],
           [
@@ -1240,7 +1300,7 @@
       task = () => engine.openTopicNote()
     else if (k === '?') task = () => show('keys')
     else if (
-      k === ' ' && !e.shiftKey && active?.kind === 'card' && selected.length === 1 &&
+      k === ' ' && !e.shiftKey && (active?.kind === 'card' || active?.kind === 'mind') && selected.length === 1 &&
       !active.lock && !engine.drag && !engine.space && !(e.target instanceof HTMLButtonElement)
     ) {
       e.preventDefault()
@@ -1271,6 +1331,8 @@
           active.stackId ? active.rank + 1 : Infinity,
         )
     else if (k === 'delete' || k === 'backspace') task = () => engine.remove()
+    else if (e.shiftKey && k.startsWith('arrow') && engine.flowSource)
+      task = () => { if (!e.repeat) flowControls?.extend(e.key) }
     else if (k.startsWith('arrow') && active)
       task = () =>
         engine.nudge(
@@ -1278,7 +1340,7 @@
           +(k === 'arrowdown') - +(k === 'arrowup'),
           e.shiftKey,
         )
-    else if (k === 'enter' && active && !(e.target instanceof HTMLButtonElement))
+    else if (k === 'enter' && !e.repeat && active && active.kind !== 'mind' && !(e.target instanceof HTMLButtonElement))
       task = () => (active.kind === 'card' ? engine.openCard(active) : engine.editText(active))
     else {
       const found = toolShortcut(k, e.shiftKey)
@@ -1550,24 +1612,13 @@
             </div>
           {/if}
           <canvas tabindex="0" class="canvas" aria-label="Infinite canvas" bind:this={overlay}></canvas>
-          <FlowControls {engine} />
-          {#if !focus && selected.length === 1 && active?.a && !active.lock && !isRelation(active, engine.scene.map)}
-            <WireControls {engine} item={active} />
+          <FlowControls bind:this={flowControls} {engine} />
+          {#if !focus && selected.length === 1 && active && !active.lock && (active.a ? !isRelation(active, engine.scene.map) : shapes.includes(active.kind) || isSymbol(active.kind) || ['note', 'frame', 'entity', 'text'].includes(active.kind))}
+            {#key active.id}<SelectionControls {engine} item={active} />{/key}
           {/if}
           {#if !focus}
             {#if engine?.brush}
-              <div class="quick row">
-                <input aria-label="Brush color" type="color" bind:value={engine.brushes[tool].color} />
-                <input
-                  aria-label="Brush width"
-                  type="range"
-                  min="1"
-                  max="46"
-                  step=".5"
-                  bind:value={engine.brushes[tool].sw}
-                />
-                <small>{engine.brushes[tool].sw} px</small>
-              </div>
+              <BrushControls brush={engine.brushes[tool]} update={patch => engine.updateBrush(patch, tool)} />
             {:else if active && tool === 'select' && !inspector}
               <div class="quick row">
                 {#if active.kind === 'mind'}
@@ -1605,12 +1656,7 @@
                   >
                   <button on:click={connectTable}><Icon name="connector" size={15} />Connect</button>
                 {:else if active.a}
-                  <select
-                    aria-label="Connector style"
-                    value={active.route}
-                    on:change={(e) => engine.patch({ route: e.currentTarget.value })}
-                    ><option>Straight</option><option>Elbow</option><option>Curve</option></select
-                  >
+                  <Dropdown label="Connector style" value={active.route || 'Straight'} options={['Straight','Elbow','Curve']} choose={route => engine.patch({route})} />
                 {:else if selected.length > 1}
                   <button on:click={() => group(!!active.group)}>{active.group ? 'Ungroup' : 'Group'}</button>
                 {/if}
@@ -1621,12 +1667,8 @@
                       : active.kind === 'text' || active.leaf
                         ? 'ink'
                         : 'fill'}
-                  <input
-                    type="color"
-                    aria-label="Object color"
-                    value={active[key] === 'none' ? '#ffffff' : active[key]}
-                    on:change={(e) => engine.patch({ [key]: e.currentTarget.value })}
-                  />
+                  <ColorPicker label="Object" value={active[key]} removable={false}
+                    change={(value, session) => engine.patch(key === 'ink' ? {ink:value, customInk:true} : {[key]:value}, session)} />
                 {/if}
                 {#if active.lock}<button on:click={() => engine.patch({ lock: false })}
                     ><Icon name="unlock" size={15} />Unlock</button
@@ -1847,6 +1889,7 @@
                 topicNote: 'Topic note',
                 prompt: promptTitle,
                 confirm: promptTitle,
+                folderColor: 'Change folder color',
                 keys: 'Keyboard shortcuts',
                 templates: starting ? 'Choose a template' : 'Templates',
                 settings: 'Settings',
@@ -2003,7 +2046,7 @@
                 bind:value={textValue}
                 maxlength="140"
                 required
-              />{:else}<p>This page and its editing history will be removed.</p>{/if}
+              />{:else}<p>{confirmMessage}</p>{/if}
             <div class="actions row">
               <button type="button" class="btn" on:click={hide}>Cancel</button><button
                 class="btn primary"
@@ -2013,6 +2056,19 @@
               >
             </div>
           </form>
+        {:else if dialog === 'folderColor'}
+          <div class="choices">
+            {#each [['Default',''],['Blue','#508aff'],['Purple','#a478f5'],['Pink','#e668a0'],['Red','#ed5961'],['Orange','#ea9135'],['Green','#30ad79'],['Teal','#22abbc']] as [label,color]}
+              <button aria-pressed={(lib.colors?.[colorKey] || '') === color} on:click={() => {
+                lib.colors = {...lib.colors, [colorKey]: color}
+                mark(null, false, true)
+                hide()
+              }}>
+                <span class="folderSample" style:color={color || 'var(--muted)'}><Icon name="folder"/></span>{label}
+                {#if (lib.colors?.[colorKey] || '') === color}✓{/if}
+              </button>
+            {/each}
+          </div>
         {:else if dialog === 'move'}
           <div class="choices">
             {#each ['', ...lib.folders] as f}<button
@@ -2039,8 +2095,8 @@
               <div class="row app-status">
                 <img src="/concept.svg" alt="" width="32" height="32" />
                 <div>
-                  <strong>{installed ? 'Concept installed' : 'Concept'}</strong>
-                  <small role="status" class:ready={appReady}>{appReady ? 'Ready offline' : offlineStatus}</small>
+                  <strong>Concept v1.0.2 (2027.1.2)</strong>
+                  <small role="status" class:ready={appReady}>{installed ? 'Installed · ' : ''}{appReady ? 'Ready offline' : offlineStatus}</small>
                 </div>
               </div>
               {#if !installed}
@@ -2128,11 +2184,8 @@
           </div>
           <div class="row export-target">
             <h4>Export content</h4>
-            <span class="spacer"></span><select bind:value={toExport}
-              ><option value="page">Current page</option><option value="selection" disabled={!selected.length}
-                >Selection</option
-              ></select
-            >
+            <span class="spacer"></span><Dropdown label="Export scope" value={toExport} options={['page','selection']} display={v => v === 'page' ? 'Current page' : 'Selection'}
+              disabled={v => v === 'selection' && !selected.length} icon={v => v === 'page' ? 'file' : 'select'} choose={v => toExport = v} />
           </div>
           <div class="choices">
             {#each [['png', 'PNG image', 'png'], ['svg', 'SVG vector', 'svg'], ['json', 'Page JSON', 'json'], ['entity', 'PostgreSQL tables', 'sql']] as f}
@@ -2168,13 +2221,9 @@
                   : 'Search ' + (dialog === 'keys' ? 'shortcuts' : 'templates')}
               />{#if dialog === 'command'}<kbd>Esc</kbd>{/if}
             </div>
-            {#if dialog === 'templates' && doc}<select
-                aria-label="Insert template as"
-                bind:value={useTemplate}
-                ><option value="page">New page</option><option value="insert">On this canvas</option><option
-                  value="document">New document</option
-                ></select
-              >{/if}
+            {#if dialog === 'templates' && doc}<Dropdown label="Insert template as" value={useTemplate} options={['page','insert','document']}
+                display={v => v === 'page' ? 'New page' : v === 'insert' ? 'On this canvas' : 'New document'}
+                icon={v => v === 'page' ? 'file' : v === 'insert' ? 'frame' : 'new'} choose={v => useTemplate = v} />{/if}
           </div>
           {#if dialog === 'templates'}
             <div class="categories row">
